@@ -858,7 +858,7 @@ def test_forecast_default_serves_fallback_with_named_gap(client: TestClient) -> 
     class FutureDateTime(datetime):
         @classmethod
         def now(cls, tz: Any = None) -> FutureDateTime:
-            return cls(2026, 12, 1, 0, 0, 0, tzinfo=tz or timezone.utc)
+            return cls(2099, 12, 1, 0, 0, 0, tzinfo=tz or timezone.utc)
 
     with patch("gridcast.serve.datetime", FutureDateTime):
         response = client.get("/forecast")
@@ -869,7 +869,7 @@ def test_forecast_default_serves_fallback_with_named_gap(client: TestClient) -> 
     assert data["is_current_issue"] is False
     assert "fallback_reason" in data
     assert "actual_recent_3h" in data["fallback_reason"]
-    assert "2026-12-01" in data["fallback_reason"]
+    assert "2099-12-01" in data["fallback_reason"]
     assert "retrospective_horizons" in data
     assert data["retrospective_horizons"] > 0
     gen_ts = pd.Timestamp(data["generated_at"])
@@ -885,12 +885,12 @@ def test_forecast_default_serves_fallback_with_named_gap(client: TestClient) -> 
 
 def test_forecast_date_beyond_store_returns_503(client: TestClient) -> None:
     """GET /forecast?date=<future> returns 503 FeatureSourceGapError without falling back."""
-    response = client.get("/forecast?date=2027-01-01")
+    response = client.get("/forecast?date=2099-01-01")
     assert response.status_code == 503
     data = response.json()
     assert data.get("error") == "FeatureSourceGapError"
     assert "actual_recent_3h" in str(data.get("detail"))
-    assert "2027-01-01" in str(data.get("detail"))
+    assert "2099-01-01" in str(data.get("detail"))
 
 
 def test_served_issue_anchor_always_local_midnight(client: TestClient) -> None:

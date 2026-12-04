@@ -10,15 +10,17 @@
 
 See the full Markdown report in [docs/scoreboard.md](docs/scoreboard.md) and the **live static HTML/SVG scoreboard** at **[https://dash3210.github.io/gridcast/](https://dash3210.github.io/gridcast/)** (generated deterministically on `main` into [docs/index.html](docs/index.html) from `data/scoreboard/scores.csv`, `data/scoreboard/forecasts.parquet`, and `data/eval/frozen_split_v2.parquet`).
 
-- **Record span:** `15 consecutive days recorded` (`2026-11-02 to 2026-11-16`, scoreboard started `2026-11-02`)
-- **Models issued nightly:** `lgbm-v2` (now issuing daily alongside `persistence-v0`; first `40` settled points scored on `2026-11-16`) and the continuous `persistence-v0` baseline (`1,376` settled points)
+- **Record span:** `30 consecutive days recorded` (`2026-11-02 to 2026-12-04`, scoreboard started `2026-11-02`)
+- **Models issued nightly:** `lgbm-v2` (`1,594` settled points across `18` daily issues since `2026-11-16`) and the continuous `persistence-v0` baseline (`2,938` settled points; `36.73` macro MAE on the matched `lgbm-v2` overlap)
 
 | Live Plane / Source | Model | Date Range | Scored Points | Model MAE (Macro / Row) | Operator MAE | Notes |
 |---|---|---|---|---|---|---|
-| All Settled Points | `lgbm-v2` | `2026-11-16` to `2026-11-16` | `40` | `28.90` / `28.90` | — | `0–12h`: `16.36` (`24`), `12–24h`: `47.71` (`16`), `24–36h`: `N/A`, `36–48h`: `N/A` |
-| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-11-16` | `1,376` | `39.06` / `38.81` | — | `0–12h`: `28.99` (`360`), `12–24h`: `39.33` (`352`), `24–36h`: `41.60` (`336`), `36–48h`: `46.16` (`328`) |
+| All Settled Points | `lgbm-v2` | `2026-11-16` to `2026-12-04` | `1,594` | `29.83` / `29.77` | — | `0–12h`: `26.56` (`413`), `12–24h`: `27.88` (`408`), `24–36h`: `37.45` (`389`), `36–48h`: `27.47` (`384`) |
+| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-12-04` | `2,938` | `37.40` / `37.32` | — | `0–12h`: `30.67` (`749`), `12–24h`: `34.73` (`744`), `24–36h`: `41.93` (`725`), `36–48h`: `42.28` (`720`) |
 | `snapshot_at_issue` (verified vintage) | `lgbm-v2` / `persistence-v0` | `None` | `0` | `N/A` | `N/A` | Awaiting verified issue-time NESO snapshots |
 | `archive_at_scoring` (unverified vintage) | `persistence-v0` | `2026-11-02` to `2026-11-02` | `33` (`h=1..33`) | `24.67` | `9.15` | *Published NESO forecast for the same periods, vintage unverified; refusing to aggregate across sources (ADR-022)* |
+
+![GridCast 30-Day Live Scoreboard, Horizon MAE & CI Accuracy Gate](docs/assets/01_gridcast_linkedin_hero.png)
 
 ### Frozen 15-Origin Benchmark
 
