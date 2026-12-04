@@ -6,33 +6,33 @@ scoreboard started 2026-11-02; consecutive days recorded: 30
 
 ### lgbm-v2
 
-- **Date range covered:** 2026-11-16 to 2026-12-02
-- **Scored points:** 1535
-- **Model MAE (macro mean, h=1..96):** 28.87
-- **Model MAE (row mean):** 28.87
-- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 0, none: 1535
+- **Date range covered:** 2026-11-16 to 2026-12-04
+- **Scored points:** 1594
+- **Model MAE (macro mean, h=1..96):** 29.83
+- **Model MAE (row mean):** 29.77
+- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 0, none: 1594
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 384 | 25.35 |
-| 12–24h | 384 | 26.45 |
-| 24–36h | 384 | 36.45 |
-| 36–48h | 383 | 27.22 |
+| 0–12h | 413 | 26.56 |
+| 12–24h | 408 | 27.88 |
+| 24–36h | 389 | 37.45 |
+| 36–48h | 384 | 27.47 |
 
 ### persistence-v0
 
-- **Date range covered:** 2026-11-02 to 2026-12-02
-- **Scored points:** 2879
-- **Model MAE (macro mean, h=1..96):** 37.87
-- **Model MAE (row mean):** 37.86
-- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 33, none: 2846
+- **Date range covered:** 2026-11-02 to 2026-12-04
+- **Scored points:** 2938
+- **Model MAE (macro mean, h=1..96):** 37.40
+- **Model MAE (row mean):** 37.32
+- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 33, none: 2905
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 720 | 31.63 |
-| 12–24h | 720 | 35.57 |
-| 24–36h | 720 | 42.11 |
-| 36–48h | 719 | 42.15 |
+| 0–12h | 749 | 30.67 |
+| 12–24h | 744 | 34.73 |
+| 24–36h | 725 | 41.93 |
+| 36–48h | 720 | 42.28 |
 
 ## Snapshot at Issue (Verified Vintage)
 
