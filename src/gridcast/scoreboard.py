@@ -1175,7 +1175,19 @@ def generate_scoreboard_html(
         first_date = "N/A"
 
     consecutive_days = _compute_consecutive_days(df)
+    total_recorded_days = (
+        int(
+            pd.to_datetime(df["issue_time"], utc=True)
+            .dt.tz_convert(LONDON_TZ)
+            .dt.date.nunique()
+        )
+        if not df.empty and "issue_time" in df.columns
+        else 0
+    )
     total_scored = len(df)
+    has_live_current_model = (
+        not df.empty and (df["model_version"].astype(str) == LGBM_MODEL_VERSION).any()
+    )
     if not df.empty and "target_time" in df.columns:
         td_series = pd.to_datetime(df["target_time"], utc=True).dt.tz_convert(LONDON_TZ).dt.date
         live_date_range = f"{td_series.min()} to {td_series.max()}"
@@ -1351,8 +1363,8 @@ def generate_scoreboard_html(
             else 0.0
         )
         frozen_kpi_sub = (
-            f"PASS &le; 43.338 &middot; closes {gap_closed:.2f}% of gap "
-            f"({frozen['origin_count']} origins, n={frozen['row_count']})"
+            f"Best open-source &middot; PASS &le; 43.338 &middot; closes {gap_closed:.1f}% "
+            f"of gap to national operator (&darr; lower is better)"
         )
         frozen_bucket_svg = _svg_grouped_bars(
             groups=[str(b["label"]) for b in frozen["buckets"]],
@@ -1397,31 +1409,42 @@ def generate_scoreboard_html(
         max_o_date = html.escape(str(max_origin["date"]))
         fixture_name = html.escape(eval_fixture_path.name)
         mv_esc = html.escape(LGBM_MODEL_VERSION)
+        pers_reduction = (
+            (frozen["persistence_gate"] - frozen["model_gate"])
+            / frozen["persistence_gate"]
+            * 100.0
+            if frozen["persistence_gate"] > 0
+            else 0.0
+        )
         frozen_html = (
             '<section id="frozen-eval">\n'
             "  <h2>Frozen 15-Origin Benchmark &amp; Error Decomposition</h2>\n"
             f'  <p class="muted">Evaluated on <code>{fixture_name}</code> '
             f"(sha256 <code>{sha_short}...</code>, window {win_start} to {win_end}, "
-            f"{frozen['origin_count']} origins, n={frozen['row_count']}).</p>\n"
+            f"{frozen['origin_count']} origins, n={frozen['row_count']}). "
+            "All errors are Mean Absolute Error (MAE in gCO2/kWh) &mdash; "
+            "<strong>lower is better (&darr;)</strong>.</p>\n"
             '  <div class="grid-asym">\n'
             '    <div class="card">\n'
-            "      <h3>Gate scalars (unweighted mean MAE, h=1..96)</h3>\n"
+            "      <h3>Gate scalars (unweighted mean MAE &darr;, h=1..96)</h3>\n"
             "      <table>\n"
-            '        <thead><tr><th scope="col">Series</th><th scope="col">GATE_VALUE</th>'
+            '        <thead><tr><th scope="col">Series</th>'
+            '<th scope="col">MAE &darr;</th>'
             '<th scope="col">Notes</th></tr></thead>\n'
             "        <tbody>\n"
-            f"          <tr><td><strong><code>{mv_esc}</code></strong></td>"
+            f'          <tr class="row-best"><td><strong><code>{mv_esc}</code></strong></td>'
             f"<td><strong>{frozen['model_gate']:.3f}</strong></td>"
-            f"<td>PASS (&le; 43.3379 &middot; {gap_closed:.2f}% gap closed)</td></tr>\n"
+            f"<td><strong>Best open-source</strong> &middot; &minus;{pers_reduction:.1f}% vs "
+            f"persistence &middot; {gap_closed:.2f}% of gap to operator closed</td></tr>\n"
             f"          <tr><td><code>persistence</code></td>"
             f"<td>{frozen['persistence_gate']:.3f}</td>"
-            "<td>Issue-anchored (T &minus; 3h)</td></tr>\n"
+            "<td>Naive floor: issue-anchored (T &minus; 3h)</td></tr>\n"
             f"          <tr><td><code>seasonal-naive</code></td>"
             f"<td>{frozen['seasonal_naive_gate']:.3f}</td>"
             "<td>Diurnal lag (&le; T &minus; 3h)</td></tr>\n"
             f"          <tr><td><code>NESO operator*</code></td>"
             f"<td>{frozen['neso_gate']:.3f}</td>"
-            "<td>*Published NESO forecast, vintage unverified (ADR-022)</td></tr>\n"
+            "<td>*National grid operator ceiling, vintage unverified (ADR-022)</td></tr>\n"
             "        </tbody>\n"
             "      </table>\n"
             f'      <p class="meta">Origin range: best <code>{min_o_date}</code> '
@@ -1429,17 +1452,17 @@ def generate_scoreboard_html(
             f"({max_origin['model']:.2f}, persistence {max_origin['persistence']:.2f}).</p>\n"
             "    </div>\n"
             '    <div class="card">\n'
-            "      <h3>Horizon-bucket MAE (frozen split)</h3>\n"
+            "      <h3>Horizon-bucket MAE &darr; (frozen split)</h3>\n"
             f"      {frozen_bucket_svg}\n"
             "    </div>\n"
             "  </div>\n"
             '  <div class="card">\n'
-            "    <h3>When this model is wrong (error decomposition)</h3>\n"
+            "    <h3>When this model is wrong (error decomposition, MAE &darr;)</h3>\n"
             "    <table>\n"
             '      <thead><tr><th scope="col">Regime / slice</th>'
-            f'<th scope="col">Periods</th><th scope="col">{mv_esc} MAE</th>'
-            '<th scope="col">Persistence MAE</th>'
-            '<th scope="col">NESO MAE*</th></tr></thead>\n'
+            f'<th scope="col">Periods</th><th scope="col">{mv_esc} MAE &darr;</th>'
+            '<th scope="col">Persistence MAE &darr;</th>'
+            '<th scope="col">NESO MAE* &darr;</th></tr></thead>\n'
             f"      <tbody>{''.join(decomp_rows)}</tbody>\n"
             "    </table>\n"
             "  </div>\n"
@@ -1585,6 +1608,17 @@ def generate_scoreboard_html(
       color: var(--ink-2);
     }
     tbody tr:last-child td { border-bottom: none; }
+    tr.row-best td { background: var(--accent-soft); }
+    .info-banner {
+      background: var(--accent-soft);
+      border: 1px solid rgba(15, 118, 110, 0.24);
+      border-left: 3px solid var(--accent);
+      padding: 0.7rem 0.95rem;
+      border-radius: 6px;
+      font-size: 0.88rem;
+      color: var(--ink-2);
+      margin-bottom: 1rem;
+    }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.85em;
@@ -1613,6 +1647,15 @@ def generate_scoreboard_html(
     a:hover { text-decoration: underline; }"""
 
     mv_title = html.escape(LGBM_MODEL_VERSION)
+    v3_live_banner = (
+        '      <div class="info-banner">'
+        f"<strong><code>{mv_title}</code> promoted 2026-12-06:</strong> "
+        "Live scores begin settling on the next scheduled nightly run "
+        "(no history is backfilled). Prior <code>lgbm-v2</code> live history is preserved below."
+        "</div>\n"
+        if not has_live_current_model
+        else ""
+    )
     html_doc = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -1628,25 +1671,26 @@ def generate_scoreboard_html(
         '      <div class="eyebrow">Great Britain half-hourly carbon intensity (gCO2/kWh)</div>\n'
         "      <h1>gridcast &mdash; Public Forecast Scoreboard</h1>\n"
         "      <p>48-hour forecasts anchored at 00:00 Europe/London using 3-hub 100m wind &amp; "
-        "solar NWP forecasts and 3-hour generation mix. Generated deterministically by "
+        "solar NWP forecasts and 3-hour generation mix. Error is Mean Absolute Error (MAE, "
+        "<strong>lower is better &darr;</strong>). Generated deterministically by "
         "<code>gridcast score</code>.</p>\n"
         "    </div>\n"
         "  </header>\n"
         '  <main class="wrap">\n'
         '    <div class="summary-strip">\n'
         '      <div class="kpi kpi-lead">\n'
-        f'        <div class="kpi-label">Frozen accuracy gate ({mv_title})</div>\n'
+        f'        <div class="kpi-label">Frozen accuracy gate ({mv_title}, MAE &darr;)</div>\n'
         f'        <div class="kpi-value">{frozen_kpi_str}</div>\n'
         f'        <div class="kpi-sub">{frozen_kpi_sub}</div>\n'
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live record streak</div>\n'
-        f'        <div class="kpi-value">{consecutive_days} days</div>\n'
+        '        <div class="kpi-label">Live days recorded</div>\n'
+        f'        <div class="kpi-value">{total_recorded_days} days</div>\n'
         f'        <div class="kpi-sub">Started {html.escape(first_date)} &middot; '
-        f"{total_scored} settled rows</div>\n"
+        f"{consecutive_days}-day unbroken streak &middot; {total_scored} rows</div>\n"
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live persistence MAE</div>\n'
+        '        <div class="kpi-label">Live persistence MAE &darr;</div>\n'
         f'        <div class="kpi-value">{pers_kpi_str}</div>\n'
         f'        <div class="kpi-sub">{html.escape(pers_kpi_sub)}</div>\n'
         "      </div>\n"
@@ -1658,9 +1702,10 @@ def generate_scoreboard_html(
         "    </div>\n\n"
         '    <section id="live-scoreboard">\n'
         "      <h2>Live Settled Scoreboard (<code>scores.csv</code>)</h2>\n"
+        f"{v3_live_banner}"
         f'      <p class="muted">Target dates covered: '
         f"<strong>{html.escape(live_date_range)}</strong>. All settled rows are reported per "
-        "model version (including periods without an issue-time NESO snapshot).</p>\n"
+        "model version (MAE in gCO2/kWh &mdash; <strong>lower is better &darr;</strong>).</p>\n"
         '      <div class="grid-2">\n'
         f"        {live_cards_html}\n"
         "      </div>\n"

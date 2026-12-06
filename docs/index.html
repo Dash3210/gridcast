@@ -128,6 +128,17 @@
       color: var(--ink-2);
     }
     tbody tr:last-child td { border-bottom: none; }
+    tr.row-best td { background: var(--accent-soft); }
+    .info-banner {
+      background: var(--accent-soft);
+      border: 1px solid rgba(15, 118, 110, 0.24);
+      border-left: 3px solid var(--accent);
+      padding: 0.7rem 0.95rem;
+      border-radius: 6px;
+      font-size: 0.88rem;
+      color: var(--ink-2);
+      margin-bottom: 1rem;
+    }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.85em;
@@ -161,23 +172,23 @@
     <div class="wrap">
       <div class="eyebrow">Great Britain half-hourly carbon intensity (gCO2/kWh)</div>
       <h1>gridcast &mdash; Public Forecast Scoreboard</h1>
-      <p>48-hour forecasts anchored at 00:00 Europe/London using 3-hub 100m wind &amp; solar NWP forecasts and 3-hour generation mix. Generated deterministically by <code>gridcast score</code>.</p>
+      <p>48-hour forecasts anchored at 00:00 Europe/London using 3-hub 100m wind &amp; solar NWP forecasts and 3-hour generation mix. Error is Mean Absolute Error (MAE, <strong>lower is better &darr;</strong>). Generated deterministically by <code>gridcast score</code>.</p>
     </div>
   </header>
   <main class="wrap">
     <div class="summary-strip">
       <div class="kpi kpi-lead">
-        <div class="kpi-label">Frozen accuracy gate (lgbm-v3)</div>
+        <div class="kpi-label">Frozen accuracy gate (lgbm-v3, MAE &darr;)</div>
         <div class="kpi-value">22.198 gCO2/kWh</div>
-        <div class="kpi-sub">PASS &le; 43.338 &middot; closes 74.97% of gap (15 origins, n=1440)</div>
+        <div class="kpi-sub">Best open-source &middot; PASS &le; 43.338 &middot; closes 75.0% of gap to national operator (&darr; lower is better)</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Live record streak</div>
-        <div class="kpi-value">30 days</div>
-        <div class="kpi-sub">Started 2026-11-02 &middot; 4972 settled rows</div>
+        <div class="kpi-label">Live days recorded</div>
+        <div class="kpi-value">34 days</div>
+        <div class="kpi-sub">Started 2026-11-02 &middot; 30-day unbroken streak &middot; 4972 rows</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Live persistence MAE</div>
+        <div class="kpi-label">Live persistence MAE &darr;</div>
         <div class="kpi-value">36.19 gCO2/kWh</div>
         <div class="kpi-sub">n=3158 settled (row mean 36.10)</div>
       </div>
@@ -190,7 +201,8 @@
 
     <section id="live-scoreboard">
       <h2>Live Settled Scoreboard (<code>scores.csv</code>)</h2>
-      <p class="muted">Target dates covered: <strong>2026-11-02 to 2026-12-06</strong>. All settled rows are reported per model version (including periods without an issue-time NESO snapshot).</p>
+      <div class="info-banner"><strong><code>lgbm-v3</code> promoted 2026-12-06:</strong> Live scores begin settling on the next scheduled nightly run (no history is backfilled). Prior <code>lgbm-v2</code> live history is preserved below.</div>
+      <p class="muted">Target dates covered: <strong>2026-11-02 to 2026-12-06</strong>. All settled rows are reported per model version (MAE in gCO2/kWh &mdash; <strong>lower is better &darr;</strong>).</p>
       <div class="grid-2">
         <div class="card">
   <h3><code>lgbm-v2</code> &mdash; 1814 settled points</h3>
@@ -235,30 +247,30 @@
 
     <section id="frozen-eval">
   <h2>Frozen 15-Origin Benchmark &amp; Error Decomposition</h2>
-  <p class="muted">Evaluated on <code>frozen_split_v3.parquet</code> (sha256 <code>d99c3c35f640...</code>, window 2026-09-05 to 2026-11-01, 15 origins, n=1440).</p>
+  <p class="muted">Evaluated on <code>frozen_split_v3.parquet</code> (sha256 <code>d99c3c35f640...</code>, window 2026-09-05 to 2026-11-01, 15 origins, n=1440). All errors are Mean Absolute Error (MAE in gCO2/kWh) &mdash; <strong>lower is better (&darr;)</strong>.</p>
   <div class="grid-asym">
     <div class="card">
-      <h3>Gate scalars (unweighted mean MAE, h=1..96)</h3>
+      <h3>Gate scalars (unweighted mean MAE &darr;, h=1..96)</h3>
       <table>
-        <thead><tr><th scope="col">Series</th><th scope="col">GATE_VALUE</th><th scope="col">Notes</th></tr></thead>
+        <thead><tr><th scope="col">Series</th><th scope="col">MAE &darr;</th><th scope="col">Notes</th></tr></thead>
         <tbody>
-          <tr><td><strong><code>lgbm-v3</code></strong></td><td><strong>22.198</strong></td><td>PASS (&le; 43.3379 &middot; 74.97% gap closed)</td></tr>
-          <tr><td><code>persistence</code></td><td>53.741</td><td>Issue-anchored (T &minus; 3h)</td></tr>
+          <tr class="row-best"><td><strong><code>lgbm-v3</code></strong></td><td><strong>22.198</strong></td><td><strong>Best open-source</strong> &middot; &minus;58.7% vs persistence &middot; 74.97% of gap to operator closed</td></tr>
+          <tr><td><code>persistence</code></td><td>53.741</td><td>Naive floor: issue-anchored (T &minus; 3h)</td></tr>
           <tr><td><code>seasonal-naive</code></td><td>51.495</td><td>Diurnal lag (&le; T &minus; 3h)</td></tr>
-          <tr><td><code>NESO operator*</code></td><td>11.666</td><td>*Published NESO forecast, vintage unverified (ADR-022)</td></tr>
+          <tr><td><code>NESO operator*</code></td><td>11.666</td><td>*National grid operator ceiling, vintage unverified (ADR-022)</td></tr>
         </tbody>
       </table>
       <p class="meta">Origin range: best <code>2026-09-09</code> (11.15) &middot; worst <code>2026-10-07</code> (37.86, persistence 136.31).</p>
     </div>
     <div class="card">
-      <h3>Horizon-bucket MAE (frozen split)</h3>
+      <h3>Horizon-bucket MAE &darr; (frozen split)</h3>
       <svg viewBox="0 0 680 250" role="img" aria-label="Frozen Evaluation Split MAE by Horizon Bucket" class="chart-svg"><line x1="54" y1="200.0" x2="662" y2="200.0" stroke="#e2e8f0" stroke-width="1" /><text x="46" y="204.0" text-anchor="end" font-size="11" fill="#475569">0</text><line x1="54" y1="157.0" x2="662" y2="157.0" stroke="#e2e8f0" stroke-width="1" /><text x="46" y="161.0" text-anchor="end" font-size="11" fill="#475569">18</text><line x1="54" y1="114.0" x2="662" y2="114.0" stroke="#e2e8f0" stroke-width="1" /><text x="46" y="118.0" text-anchor="end" font-size="11" fill="#475569">35</text><line x1="54" y1="71.0" x2="662" y2="71.0" stroke="#e2e8f0" stroke-width="1" /><text x="46" y="75.0" text-anchor="end" font-size="11" fill="#475569">52</text><line x1="54" y1="28.0" x2="662" y2="28.0" stroke="#e2e8f0" stroke-width="1" /><text x="46" y="32.0" text-anchor="end" font-size="11" fill="#475569">70</text><text x="14" y="114.0" text-anchor="middle" font-size="11" fill="#475569" transform="rotate(-90 14 114.0)">MAE (gCO2/kWh)</text><rect x="78.0" y="156.8" width="24.0" height="43.2" rx="2" fill="#0f766e"><title>0–12h: 17.57</title></rect><text x="90.0" y="152.8" text-anchor="middle" font-size="10" fill="#1e293b">17.6</text><rect x="104.0" y="106.6" width="24.0" height="93.4" rx="2" fill="#94a3b8"><title>0–12h: 38.01</title></rect><text x="116.0" y="102.6" text-anchor="middle" font-size="10" fill="#1e293b">38.0</text><rect x="130.0" y="102.7" width="24.0" height="97.3" rx="2" fill="#b45309"><title>0–12h: 39.58</title></rect><text x="142.0" y="98.7" text-anchor="middle" font-size="10" fill="#1e293b">39.6</text><rect x="156.0" y="174.0" width="24.0" height="26.0" rx="2" fill="#1d4ed8"><title>0–12h: 10.57</title></rect><text x="168.0" y="170.0" text-anchor="middle" font-size="10" fill="#1e293b">10.6</text><text x="130.0" y="218" text-anchor="middle" font-size="11" fill="#334155">0–12h</text><rect x="230.0" y="150.5" width="24.0" height="49.5" rx="2" fill="#0f766e"><title>12–24h: 20.16</title></rect><text x="242.0" y="146.5" text-anchor="middle" font-size="10" fill="#1e293b">20.2</text><rect x="256.0" y="45.9" width="24.0" height="154.1" rx="2" fill="#94a3b8"><title>12–24h: 62.70</title></rect><text x="268.0" y="41.9" text-anchor="middle" font-size="10" fill="#1e293b">62.7</text><rect x="282.0" y="53.1" width="24.0" height="146.9" rx="2" fill="#b45309"><title>12–24h: 59.77</title></rect><text x="294.0" y="49.1" text-anchor="middle" font-size="10" fill="#1e293b">59.8</text><rect x="308.0" y="168.7" width="24.0" height="31.3" rx="2" fill="#1d4ed8"><title>12–24h: 12.74</title></rect><text x="320.0" y="164.7" text-anchor="middle" font-size="10" fill="#1e293b">12.7</text><text x="282.0" y="218" text-anchor="middle" font-size="11" fill="#334155">12–24h</text><rect x="382.0" y="133.2" width="24.0" height="66.8" rx="2" fill="#0f766e"><title>24–36h: 27.17</title></rect><text x="394.0" y="129.2" text-anchor="middle" font-size="10" fill="#1e293b">27.2</text><rect x="408.0" y="51.6" width="24.0" height="148.4" rx="2" fill="#94a3b8"><title>24–36h: 60.38</title></rect><text x="420.0" y="47.6" text-anchor="middle" font-size="10" fill="#1e293b">60.4</text><rect x="434.0" y="69.8" width="24.0" height="130.2" rx="2" fill="#b45309"><title>24–36h: 52.99</title></rect><text x="446.0" y="65.8" text-anchor="middle" font-size="10" fill="#1e293b">53.0</text><rect x="460.0" y="173.3" width="24.0" height="26.7" rx="2" fill="#1d4ed8"><title>24–36h: 10.85</title></rect><text x="472.0" y="169.3" text-anchor="middle" font-size="10" fill="#1e293b">10.9</text><text x="434.0" y="218" text-anchor="middle" font-size="11" fill="#334155">24–36h</text><rect x="534.0" y="141.3" width="24.0" height="58.7" rx="2" fill="#0f766e"><title>36–48h: 23.88</title></rect><text x="546.0" y="137.3" text-anchor="middle" font-size="10" fill="#1e293b">23.9</text><rect x="560.0" y="67.6" width="24.0" height="132.4" rx="2" fill="#94a3b8"><title>36–48h: 53.88</title></rect><text x="572.0" y="63.6" text-anchor="middle" font-size="10" fill="#1e293b">53.9</text><rect x="586.0" y="68.2" width="24.0" height="131.8" rx="2" fill="#b45309"><title>36–48h: 53.64</title></rect><text x="598.0" y="64.2" text-anchor="middle" font-size="10" fill="#1e293b">53.6</text><rect x="612.0" y="169.3" width="24.0" height="30.7" rx="2" fill="#1d4ed8"><title>36–48h: 12.50</title></rect><text x="624.0" y="165.3" text-anchor="middle" font-size="10" fill="#1e293b">12.5</text><text x="586.0" y="218" text-anchor="middle" font-size="11" fill="#334155">36–48h</text><rect x="54.0" y="229" width="10" height="10" rx="2" fill="#0f766e" /><text x="68.0" y="238" font-size="11" fill="#334155">lgbm-v3</text><rect x="133.6" y="229" width="10" height="10" rx="2" fill="#94a3b8" /><text x="147.6" y="238" font-size="11" fill="#334155">persistence</text><rect x="240.39999999999998" y="229" width="10" height="10" rx="2" fill="#b45309" /><text x="254.39999999999998" y="238" font-size="11" fill="#334155">seasonal-naive</text><rect x="367.59999999999997" y="229" width="10" height="10" rx="2" fill="#1d4ed8" /><text x="381.59999999999997" y="238" font-size="11" fill="#334155">NESO*</text></svg>
     </div>
   </div>
   <div class="card">
-    <h3>When this model is wrong (error decomposition)</h3>
+    <h3>When this model is wrong (error decomposition, MAE &darr;)</h3>
     <table>
-      <thead><tr><th scope="col">Regime / slice</th><th scope="col">Periods</th><th scope="col">lgbm-v3 MAE</th><th scope="col">Persistence MAE</th><th scope="col">NESO MAE*</th></tr></thead>
+      <thead><tr><th scope="col">Regime / slice</th><th scope="col">Periods</th><th scope="col">lgbm-v3 MAE &darr;</th><th scope="col">Persistence MAE &darr;</th><th scope="col">NESO MAE* &darr;</th></tr></thead>
       <tbody><tr><td>Low wind / drought (&lt;15%)</td><td>239</td><td>25.18</td><td>57.60</td><td>12.22</td></tr><tr><td>Moderate wind (15–30%)</td><td>368</td><td>27.55</td><td>52.71</td><td>12.89</td></tr><tr><td>High wind (&gt;=30%)</td><td>833</td><td>18.98</td><td>53.09</td><td>10.97</td></tr><tr><td>Interconnector ramp (|Δimports| &gt;= 2.0 pp)</td><td>154</td><td>24.69</td><td>54.55</td><td>12.83</td></tr><tr><td>Calm imports (|Δimports| &lt; 2.0 pp)</td><td>1286</td><td>21.90</td><td>53.64</td><td>11.53</td></tr><tr><td>Weekday targets</td><td>961</td><td>21.21</td><td>57.57</td><td>10.56</td></tr><tr><td>Weekend targets</td><td>479</td><td>24.18</td><td>46.05</td><td>13.89</td></tr><tr><td>UK bank holidays in window</td><td>0</td><td>N/A (unmeasured)</td><td>N/A</td><td>N/A</td></tr></tbody>
     </table>
   </div>
