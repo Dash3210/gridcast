@@ -36,12 +36,12 @@ def test_resolved_feature_set_equals_booster_declared_set_exactly() -> None:
 def test_startup_succeeds_when_weather_source_absent(
     tmp_path: Path,
 ) -> None:
-    """Assert startup servability check succeeds when weather store is absent."""
+    """Assert startup servability check succeeds when legacy 2m weather store is absent."""
     booster = load_model_booster()
     assert "temperature" not in booster.feature_name(), (
-        "Precondition: booster artifact lgbm-v2 must not declare 'temperature'"
+        "Precondition: booster artifact lgbm-v3 must not declare 'temperature'"
     )
-    assert len(booster.feature_name()) == 26
+    assert len(booster.feature_name()) == 39
 
     empty_weather_dir = tmp_path / "empty_weather"
     empty_weather_dir.mkdir(parents=True)
@@ -103,10 +103,10 @@ def test_startup_refuses_when_booster_declares_unobtainable_weather_feature(
 def test_startup_fails_naming_missing_feature_when_mix_source_removed(
     tmp_path: Path,
 ) -> None:
-    """Assert startup refuses to start naming 'mix_share_wind' when mix is removed."""
+    """Assert startup refuses to start naming 'mix_3h_wind' when mix is removed."""
     booster = load_model_booster()
-    assert "mix_share_wind" in booster.feature_name(), (
-        "Precondition: booster must declare 'mix_share_wind'"
+    assert "mix_3h_wind" in booster.feature_name(), (
+        "Precondition: booster must declare 'mix_3h_wind'"
     )
 
     empty_mix_dir = tmp_path / "empty_mix"
@@ -122,7 +122,34 @@ def test_startup_fails_naming_missing_feature_when_mix_source_removed(
         )
 
     msg = str(excinfo.value)
-    assert "mix_share_wind" in msg, f"Startup error message must name 'mix_share_wind', got: {msg}"
+    assert "mix_3h_wind" in msg, f"Startup error message must name 'mix_3h_wind', got: {msg}"
+
+
+def test_startup_fails_naming_missing_feature_when_nwp_source_removed(
+    tmp_path: Path,
+) -> None:
+    """Assert startup refuses to start naming 'nwp_wind100_scot' when NWP store is removed."""
+    booster = load_model_booster()
+    assert "nwp_wind100_scot" in booster.feature_name(), (
+        "Precondition: lgbm-v3 booster must declare 'nwp_wind100_scot'"
+    )
+
+    empty_nwp_dir = tmp_path / "empty_nwp"
+    empty_nwp_dir.mkdir(parents=True)
+    assert not list(empty_nwp_dir.glob("date=*.parquet"))
+
+    with pytest.raises(RuntimeError) as excinfo:
+        check_startup_servability(
+            issue_time=SAMPLE_ISSUE_DATE,
+            booster=booster,
+            nwp_dir=empty_nwp_dir,
+            nwp_df=None,
+        )
+
+    msg = str(excinfo.value)
+    assert "nwp_wind100_scot" in msg, (
+        f"Startup error message must name 'nwp_wind100_scot', got: {msg}"
+    )
 
 
 def test_startup_fails_naming_missing_feature_when_intensity_source_removed(

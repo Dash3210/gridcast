@@ -13,22 +13,23 @@ from typing import Any, Final
 
 import numpy as np
 import pandas as pd
+import requests
 
 from gridcast.features import ACTUAL_AVAILABILITY_LAG, LONDON_TZ, issue_time_for_date
 from gridcast.holidays import UK_BANK_HOLIDAYS
 from gridcast.models import load_model_booster, predict_lgbm
 
 MODEL_VERSION: Final[str] = "persistence-v0"
-LGBM_MODEL_VERSION: Final[str] = "lgbm-v2"
+LGBM_MODEL_VERSION: Final[str] = "lgbm-v3"
 
 DEFAULT_FORECASTS_PATH: Final[Path] = Path("data/scoreboard/forecasts.parquet")
 DEFAULT_SCORES_PATH: Final[Path] = Path("data/scoreboard/scores.csv")
 DEFAULT_SCOREBOARD_MD_PATH: Final[Path] = Path("docs/scoreboard.md")
 DEFAULT_SCOREBOARD_HTML_PATH: Final[Path] = Path("docs/index.html")
 DEFAULT_MODEL_PATH: Final[Path] = Path("data/models/lgbm_model.txt")
-DEFAULT_INTERVAL_PATH: Final[Path] = Path("data/models/interval_v2.json")
+DEFAULT_INTERVAL_PATH: Final[Path] = Path("data/models/interval_v3.json")
 DEFAULT_MIX_DIR: Final[Path] = Path("data/mix")
-DEFAULT_EVAL_FIXTURE_PATH: Final[Path] = Path("data/eval/frozen_split_v2.parquet")
+DEFAULT_EVAL_FIXTURE_PATH: Final[Path] = Path("data/eval/frozen_split_v3.parquet")
 
 FORECAST_COLUMNS: Final[list[str]] = [
     "issue_time",
@@ -173,6 +174,73 @@ def get_operator_forecast_at_issue(
     return float(val)
 
 
+def parse_live_neso_fw48h_payload(
+    payload: dict[str, Any],
+    issued_at: pd.Timestamp | datetime | None = None,
+) -> dict[pd.Timestamp, float]:
+    """Parse a live NESO `/intensity/{from}/fw48h` payload into forward target snapshots.
+
+    Strict vintage invariant (ADR-035): only periods with ``period_start_utc >= issued_at``
+    are retained so retrospective periods before the actual wall-clock snapshot time are
+    never contaminated with post-target operator values.
+    """
+    cutoff = (
+        pd.Timestamp.now(timezone.utc)
+        if issued_at is None
+        else pd.to_datetime(issued_at, utc=True)
+    )
+    rows = payload.get("data", []) if isinstance(payload, dict) else []
+    result: dict[pd.Timestamp, float] = {}
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        from_raw = entry.get("from")
+        intensity = entry.get("intensity")
+        if not from_raw or not isinstance(intensity, dict):
+            continue
+        forecast_val = intensity.get("forecast")
+        if forecast_val is None or pd.isna(forecast_val):
+            continue
+        ts = pd.to_datetime(from_raw, utc=True)
+        if ts < cutoff:
+            continue
+        result[ts] = float(forecast_val)
+    return result
+
+
+def fetch_live_neso_fw48h(
+    issue_ts: pd.Timestamp,
+    issued_at: pd.Timestamp | None = None,
+    timeout: float = 15.0,
+) -> dict[pd.Timestamp, float]:
+    """Fetch NESO's live 48-hour forward carbon-intensity forecast at issue time.
+
+    Fails closed to an empty mapping on network/HTTP errors so daily forecasting never
+    crashes when upstream is unreachable.
+    """
+    snap_time = (
+        pd.Timestamp.now(timezone.utc)
+        if issued_at is None
+        else pd.to_datetime(issued_at, utc=True)
+    )
+    issue_utc = pd.to_datetime(issue_ts, utc=True)
+    url = (
+        "https://api.carbonintensity.org.uk/intensity/"
+        f"{issue_utc.strftime('%Y-%m-%dT%H:%MZ')}/fw48h"
+    )
+    try:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "gridcast/0.1.0 (+https://github.com/Dash3210/gridcast)"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return {}
+    return parse_live_neso_fw48h_payload(payload, issued_at=snap_time)
+
+
 def _resolve_issue_timestamp(
     issue_time: pd.Timestamp | datetime | str | None = None,
     date_val: date | str | None = None,
@@ -197,18 +265,28 @@ def _build_forecast_frame(
     values: list[float],
     model_version: str,
     curated_dir: Path,
+    live_neso_forecasts: dict[pd.Timestamp, float] | None = None,
+    issued_at: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Construct a 96-row forecast DataFrame with operator snapshots as of issue_time."""
     if len(values) != 96:
         raise ValueError(f"Expected 96 forecast values, got {len(values)}")
 
-    issued_at_now = pd.Timestamp.now(timezone.utc)
+    issued_at_now = (
+        pd.to_datetime(issued_at, utc=True)
+        if issued_at is not None
+        else pd.Timestamp.now(timezone.utc)
+    )
     horizons = list(range(1, 97))
     target_times = [resolved_issue + pd.Timedelta(minutes=30 * h) for h in horizons]
 
-    neso_snapshots = [
-        get_operator_forecast_at_issue(curated_dir, tt, resolved_issue) for tt in target_times
-    ]
+    neso_snapshots: list[float | None] = []
+    for tt in target_times:
+        snap = get_operator_forecast_at_issue(curated_dir, tt, resolved_issue)
+        tt_utc = pd.to_datetime(tt, utc=True)
+        if snap is None and live_neso_forecasts is not None and tt_utc >= issued_at_now:
+            snap = live_neso_forecasts.get(tt_utc)
+        neso_snapshots.append(snap)
 
     forecast_df = pd.DataFrame(
         {
@@ -275,6 +353,8 @@ def issue_forecast(
     curated_dir: Path = Path("data/curated"),
     output_path: Path = DEFAULT_FORECASTS_PATH,
     model_version: str = MODEL_VERSION,
+    live_neso_forecasts: dict[pd.Timestamp, float] | None = None,
+    issued_at: pd.Timestamp | None = None,
 ) -> tuple[pd.DataFrame, int]:
     """Issue a 96-point half-hourly persistence baseline forecast for the next 48 hours."""
     resolved_issue = _resolve_issue_timestamp(issue_time=issue_time, date_val=date_val)
@@ -286,6 +366,8 @@ def issue_forecast(
         values=[actual_val] * 96,
         model_version=model_version,
         curated_dir=curated_dir,
+        live_neso_forecasts=live_neso_forecasts,
+        issued_at=issued_at,
     )
     new_points_count = _append_forecasts_idempotently(forecast_df, output_path)
     return forecast_df, new_points_count
@@ -300,6 +382,9 @@ def issue_lgbm_forecast(
     interval_path: Path = DEFAULT_INTERVAL_PATH,
     output_path: Path = DEFAULT_FORECASTS_PATH,
     model_version: str = LGBM_MODEL_VERSION,
+    live_neso_forecasts: dict[pd.Timestamp, float] | None = None,
+    issued_at: pd.Timestamp | None = None,
+    nwp_dir: Path = Path("data/nwp"),
 ) -> tuple[pd.DataFrame, int]:
     """Issue a 96-point half-hourly LightGBM forecast for the next 48 hours."""
     from gridcast.serve import resolve_features_for_issue
@@ -321,6 +406,7 @@ def issue_lgbm_forecast(
         model_path=model_path,
         curated_dir=curated_dir,
         mix_dir=mix_dir,
+        nwp_dir=nwp_dir,
     )
     preds = np.asarray(
         predict_lgbm(booster, X_issue, feature_columns=booster.feature_name()),
@@ -345,6 +431,8 @@ def issue_lgbm_forecast(
         values=[float(v) for v in preds],
         model_version=model_version,
         curated_dir=curated_dir,
+        live_neso_forecasts=live_neso_forecasts,
+        issued_at=issued_at,
     )
     new_points_count = _append_forecasts_idempotently(forecast_df, output_path)
     return forecast_df, new_points_count
@@ -1190,7 +1278,11 @@ def generate_scoreboard_html(
         date_labels = [d.strftime("%m-%d") for d in all_dates]
         daily_series: list[tuple[str, list[float | None], str]] = []
         bucket_series: list[tuple[str, list[float], str]] = []
-        palette = {LGBM_MODEL_VERSION: "#0f766e", MODEL_VERSION: "#64748b"}
+        palette = {
+            LGBM_MODEL_VERSION: "#0f766e",
+            "lgbm-v2": "#475569",
+            MODEL_VERSION: "#94a3b8",
+        }
 
         for mv in sorted(df["model_version"].astype(str).unique()):
             mv_df = df[df["model_version"].astype(str) == mv]
@@ -1252,20 +1344,27 @@ def generate_scoreboard_html(
 
     if frozen is not None:
         frozen_kpi_str = f"{frozen['model_gate']:.3f} gCO2/kWh"
+        gap = frozen["persistence_gate"] - frozen["neso_gate"]
+        gap_closed = (
+            ((frozen["persistence_gate"] - frozen["model_gate"]) / gap * 100.0)
+            if gap > 0
+            else 0.0
+        )
         frozen_kpi_sub = (
-            f"PASS &le; 43.338 ({frozen['origin_count']} origins, n={frozen['row_count']})"
+            f"PASS &le; 43.338 &middot; closes {gap_closed:.2f}% of gap "
+            f"({frozen['origin_count']} origins, n={frozen['row_count']})"
         )
         frozen_bucket_svg = _svg_grouped_bars(
             groups=[str(b["label"]) for b in frozen["buckets"]],
             series=[
-                ("lgbm-v2", [float(b["model"]) for b in frozen["buckets"]], "#0f766e"),
+                (LGBM_MODEL_VERSION, [float(b["model"]) for b in frozen["buckets"]], "#0f766e"),
                 ("persistence", [float(b["persistence"]) for b in frozen["buckets"]], "#94a3b8"),
                 (
                     "seasonal-naive",
                     [float(b["seasonal_naive"]) for b in frozen["buckets"]],
-                    "#f59e0b",
+                    "#b45309",
                 ),
-                ("NESO*", [float(b["neso"]) for b in frozen["buckets"]], "#2563eb"),
+                ("NESO*", [float(b["neso"]) for b in frozen["buckets"]], "#1d4ed8"),
             ],
             title="Frozen Evaluation Split MAE by Horizon Bucket",
         )
@@ -1296,22 +1395,24 @@ def generate_scoreboard_html(
         win_end = html.escape(str(frozen["window_end"]))
         min_o_date = html.escape(str(min_origin["date"]))
         max_o_date = html.escape(str(max_origin["date"]))
+        fixture_name = html.escape(eval_fixture_path.name)
+        mv_esc = html.escape(LGBM_MODEL_VERSION)
         frozen_html = (
             '<section id="frozen-eval">\n'
             "  <h2>Frozen 15-Origin Benchmark &amp; Error Decomposition</h2>\n"
-            f'  <p class="muted">Evaluated on <code>frozen_split_v2.parquet</code> '
+            f'  <p class="muted">Evaluated on <code>{fixture_name}</code> '
             f"(sha256 <code>{sha_short}...</code>, window {win_start} to {win_end}, "
             f"{frozen['origin_count']} origins, n={frozen['row_count']}).</p>\n"
-            '  <div class="grid-2">\n'
+            '  <div class="grid-asym">\n'
             '    <div class="card">\n'
-            "      <h3>Gate Scalars (Unweighted Mean MAE, h=1..96)</h3>\n"
+            "      <h3>Gate scalars (unweighted mean MAE, h=1..96)</h3>\n"
             "      <table>\n"
             '        <thead><tr><th scope="col">Series</th><th scope="col">GATE_VALUE</th>'
             '<th scope="col">Notes</th></tr></thead>\n'
             "        <tbody>\n"
-            f"          <tr><td><strong><code>lgbm-v2</code></strong></td>"
+            f"          <tr><td><strong><code>{mv_esc}</code></strong></td>"
             f"<td><strong>{frozen['model_gate']:.3f}</strong></td>"
-            "<td>PASS (&le; 43.3379 threshold)</td></tr>\n"
+            f"<td>PASS (&le; 43.3379 &middot; {gap_closed:.2f}% gap closed)</td></tr>\n"
             f"          <tr><td><code>persistence</code></td>"
             f"<td>{frozen['persistence_gate']:.3f}</td>"
             "<td>Issue-anchored (T &minus; 3h)</td></tr>\n"
@@ -1328,15 +1429,15 @@ def generate_scoreboard_html(
             f"({max_origin['model']:.2f}, persistence {max_origin['persistence']:.2f}).</p>\n"
             "    </div>\n"
             '    <div class="card">\n'
-            "      <h3>Horizon-Bucket MAE (Frozen Split)</h3>\n"
+            "      <h3>Horizon-bucket MAE (frozen split)</h3>\n"
             f"      {frozen_bucket_svg}\n"
             "    </div>\n"
             "  </div>\n"
             '  <div class="card">\n'
-            "    <h3>When This Model Is Wrong (Error Decomposition)</h3>\n"
+            "    <h3>When this model is wrong (error decomposition)</h3>\n"
             "    <table>\n"
-            '      <thead><tr><th scope="col">Regime / Slice</th>'
-            '<th scope="col">Periods</th><th scope="col">lgbm-v2 MAE</th>'
+            '      <thead><tr><th scope="col">Regime / slice</th>'
+            f'<th scope="col">Periods</th><th scope="col">{mv_esc} MAE</th>'
             '<th scope="col">Persistence MAE</th>'
             '<th scope="col">NESO MAE*</th></tr></thead>\n'
             f"      <tbody>{''.join(decomp_rows)}</tbody>\n"
@@ -1362,126 +1463,195 @@ def generate_scoreboard_html(
     )
 
     css_block = """    :root {
-      --bg: #f8fafc;
+      --bg: #fafaf8;
       --surface: #ffffff;
-      --ink: #0f172a;
-      --muted: #475569;
-      --border: #cbd5e1;
+      --surface-2: #f4f3ee;
+      --ink: #14181f;
+      --ink-2: #4b5563;
+      --muted: #71717a;
+      --border: rgba(20, 24, 31, 0.10);
+      --border-strong: rgba(20, 24, 31, 0.16);
       --accent: #0f766e;
-      --warn-bg: #fffbeb;
-      --warn-border: #f59e0b;
+      --accent-soft: #f0fdfa;
+      --warn-bg: #fefce8;
+      --warn-border: #ca8a04;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--ink);
-      line-height: 1.5;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
     }
     header {
-      background: #0f172a;
-      color: #f8fafc;
-      padding: 2rem 1.5rem;
-      border-bottom: 4px solid var(--accent);
+      background: var(--surface);
+      border-top: 3px solid var(--accent);
+      border-bottom: 1px solid var(--border);
+      padding: 2.25rem 1.5rem 1.75rem;
     }
-    .wrap { max-width: 1100px; margin: 0 auto; }
-    header h1 { margin: 0 0 0.35rem; font-size: 1.75rem; }
-    header p { margin: 0; color: #cbd5e1; font-size: 0.95rem; }
-    main { padding: 1.5rem; }
-    section { margin-bottom: 2rem; }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    .eyebrow {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--accent);
+      margin: 0 0 0.35rem;
+    }
+    header h1 {
+      margin: 0 0 0.4rem;
+      font-size: 1.85rem;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+    header p { margin: 0; color: var(--ink-2); font-size: 0.96rem; max-width: 72ch; }
+    main { padding: 2rem 1.5rem 2.5rem; }
+    section { margin-bottom: 2.75rem; }
     h2 {
-      font-size: 1.25rem;
-      margin: 0 0 0.75rem;
-      padding-bottom: 0.35rem;
-      border-bottom: 2px solid var(--border);
+      font-size: 1.2rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      margin: 0 0 0.65rem;
+      padding-bottom: 0.45rem;
+      border-bottom: 1px solid var(--border-strong);
+      color: var(--ink);
     }
-    h3 { font-size: 1.05rem; margin: 0 0 0.5rem; }
-    .kpis {
+    h3 { font-size: 1rem; font-weight: 600; margin: 0 0 0.5rem; color: var(--ink); }
+    .summary-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 1rem;
-      margin-bottom: 1.75rem;
+      grid-template-columns: minmax(280px, 1.5fr) repeat(3, minmax(180px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 2.25rem;
+    }
+    @media (max-width: 900px) {
+      .summary-strip { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
     }
     .kpi, .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 1rem 1.15rem;
+      padding: 1.1rem 1.25rem;
+    }
+    .kpi-lead {
+      background: var(--accent-soft);
+      border-color: rgba(15, 118, 110, 0.24);
     }
     .kpi-label {
-      font-size: 0.8rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
+      font-size: 0.84rem;
+      font-weight: 500;
+      color: var(--ink-2);
     }
-    .kpi-value { font-size: 1.45rem; font-weight: 700; margin: 0.2rem 0; color: var(--ink); }
-    .kpi-sub, .meta, .muted { font-size: 0.875rem; color: var(--muted); margin: 0.25rem 0 0.6rem; }
+    .kpi-value {
+      font-size: 1.55rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      margin: 0.22rem 0;
+      color: var(--ink);
+    }
+    .kpi-lead .kpi-value { font-size: 1.85rem; color: var(--accent); }
+    .kpi-sub, .meta, .muted { font-size: 0.86rem; color: var(--muted); margin: 0.2rem 0 0.6rem; }
     .grid-2 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 1rem;
       margin-bottom: 1rem;
     }
-    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin-top: 0.5rem; }
-    th, td { text-align: left; padding: 0.45rem 0.55rem; border-bottom: 1px solid #e2e8f0; }
-    th { background: #f1f5f9; font-weight: 600; color: #1e293b; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
-    .chart-svg { width: 100%; height: auto; display: block; margin-top: 0.35rem; }
+    .grid-asym {
+      display: grid;
+      grid-template-columns: minmax(320px, 1fr) minmax(380px, 1.35fr);
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }
+    @media (max-width: 860px) {
+      .grid-asym { grid-template-columns: 1fr; }
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.89rem;
+      font-variant-numeric: tabular-nums;
+      margin-top: 0.45rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.5rem 0.6rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: var(--surface-2);
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: var(--surface-2);
+      padding: 0.1rem 0.3rem;
+      border-radius: 4px;
+    }
+    .chart-svg { width: 100%; height: auto; display: block; margin-top: 0.4rem; }
     .callout {
       background: var(--warn-bg);
-      border-left: 4px solid var(--warn-border);
-      padding: 0.75rem 1rem;
-      border-radius: 4px;
-      font-size: 0.9rem;
+      border: 1px solid rgba(202, 138, 4, 0.25);
+      border-left: 3px solid var(--warn-border);
+      padding: 0.8rem 1rem;
+      border-radius: 6px;
+      font-size: 0.88rem;
+      color: var(--ink-2);
       margin-top: 1rem;
     }
     footer {
       border-top: 1px solid var(--border);
-      padding: 1.25rem 1.5rem;
+      padding: 1.5rem 1.5rem 2.25rem;
       font-size: 0.85rem;
       color: var(--muted);
     }
-    a { color: var(--accent); }"""
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }"""
 
+    mv_title = html.escape(LGBM_MODEL_VERSION)
     html_doc = (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
         "<head>\n"
         '  <meta charset="utf-8" />\n'
         '  <meta name="viewport" content="width=device-width, initial-scale=1" />\n'
-        "  <title>gridcast — Live Forecast Scoreboard</title>\n"
+        "  <title>gridcast — GB Grid Carbon Intensity Scoreboard</title>\n"
         f"  <style>\n{css_block}\n  </style>\n"
         "</head>\n"
         "<body>\n"
         "  <header>\n"
         '    <div class="wrap">\n'
-        "      <h1>gridcast &mdash; GB Grid Carbon Intensity Scoreboard</h1>\n"
-        "      <p>48-hour half-hourly carbon intensity forecasting (gCO2/kWh) &middot; "
-        "Anchor 00:00 Europe/London &middot; Static Pages report generated deterministically "
-        "by <code>gridcast score</code></p>\n"
+        '      <div class="eyebrow">Great Britain half-hourly carbon intensity (gCO2/kWh)</div>\n'
+        "      <h1>gridcast &mdash; Public Forecast Scoreboard</h1>\n"
+        "      <p>48-hour forecasts anchored at 00:00 Europe/London using 3-hub 100m wind &amp; "
+        "solar NWP forecasts and 3-hour generation mix. Generated deterministically by "
+        "<code>gridcast score</code>.</p>\n"
         "    </div>\n"
         "  </header>\n"
         '  <main class="wrap">\n'
-        '    <div class="kpis">\n'
+        '    <div class="summary-strip">\n'
+        '      <div class="kpi kpi-lead">\n'
+        f'        <div class="kpi-label">Frozen accuracy gate ({mv_title})</div>\n'
+        f'        <div class="kpi-value">{frozen_kpi_str}</div>\n'
+        f'        <div class="kpi-sub">{frozen_kpi_sub}</div>\n'
+        "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live Record Streak</div>\n'
+        '        <div class="kpi-label">Live record streak</div>\n'
         f'        <div class="kpi-value">{consecutive_days} days</div>\n'
         f'        <div class="kpi-sub">Started {html.escape(first_date)} &middot; '
         f"{total_scored} settled rows</div>\n"
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live Persistence MAE</div>\n'
+        '        <div class="kpi-label">Live persistence MAE</div>\n'
         f'        <div class="kpi-value">{pers_kpi_str}</div>\n'
         f'        <div class="kpi-sub">{html.escape(pers_kpi_sub)}</div>\n'
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Frozen Gate (lgbm-v2)</div>\n'
-        f'        <div class="kpi-value">{frozen_kpi_str}</div>\n'
-        f'        <div class="kpi-sub">{frozen_kpi_sub}</div>\n'
-        "      </div>\n"
-        '      <div class="kpi">\n'
-        '        <div class="kpi-label">Latest Issued Anchor</div>\n'
+        '        <div class="kpi-label">Latest issued anchor</div>\n'
         f'        <div class="kpi-value">{html.escape(latest_issue_str)}</div>\n'
         f'        <div class="kpi-sub">Models: {html.escape(latest_models_str)}</div>\n'
         "      </div>\n"
@@ -1746,14 +1916,23 @@ def run_forecast_cli(
     mix_dir: Path | None = None,
     model_path: Path | None = None,
     interval_path: Path | None = None,
+    fetch_live_neso: bool = True,
 ) -> int:
-    """CLI handler for gridcast forecast (issues persistence-v0 and lgbm-v2)."""
+    """CLI handler for gridcast forecast (issues persistence-v0 and LightGBM candidate)."""
+    live_neso_map: dict[pd.Timestamp, float] | None = None
+    run_issued_at = pd.Timestamp.now(timezone.utc)
+    if fetch_live_neso and date_str is None and issue_time_str is None:
+        resolved_now_issue = _resolve_issue_timestamp(issue_time=None, date_val=None)
+        live_neso_map = fetch_live_neso_fw48h(resolved_now_issue, issued_at=run_issued_at) or None
+
     try:
         df, new_count = issue_forecast(
             issue_time=issue_time_str,
             date_val=date_str,
             curated_dir=curated_dir,
             output_path=output_path,
+            live_neso_forecasts=live_neso_map,
+            issued_at=run_issued_at,
         )
         first_target = df["target_time"].min()
         last_target = df["target_time"].max()
@@ -1790,6 +1969,8 @@ def run_forecast_cli(
             model_path=resolved_model_path,
             interval_path=resolved_interval_path,
             output_path=output_path,
+            live_neso_forecasts=live_neso_map,
+            issued_at=run_issued_at,
         )
         mean_val = float(lgbm_df["value"].mean())
         print(

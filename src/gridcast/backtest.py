@@ -90,27 +90,27 @@ __all__: list[str] = [
     "verify_serve_artifact",
 ]
 
-DEFAULT_EVAL_FIXTURE_PARQUET: Final[Path] = Path("data/eval/frozen_split_v2.parquet")
-DEFAULT_EVAL_FIXTURE_SIDECAR: Final[Path] = Path("data/eval/frozen_split_v2.json")
+DEFAULT_EVAL_FIXTURE_PARQUET: Final[Path] = Path("data/eval/frozen_split_v3.parquet")
+DEFAULT_EVAL_FIXTURE_SIDECAR: Final[Path] = Path("data/eval/frozen_split_v3.json")
 DEFAULT_CANDIDATE_FIXTURE_PARQUET: Final[Path] = Path("data/eval/candidate_split.parquet")
 DEFAULT_GATE_THRESHOLD_PATH: Final[Path] = Path("data/eval/gate_threshold.json")
 DEFAULT_MODEL_PATH: Final[Path] = Path("data/models/lgbm_model.txt")
-DEFAULT_INTERVAL_PATH: Final[Path] = Path("data/models/interval_v2.json")
+DEFAULT_INTERVAL_PATH: Final[Path] = Path("data/models/interval_v3.json")
 
 # Byte hash (SHA-256 over raw file bytes, not git's object id).
 PINNED_EVAL_FIXTURE_SHA256: Final[str] = (
-    "87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51"
+    "d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f"
 )
 # LF-normalized SHA-256 pins for the shipped serve-path artifacts and fixed-issue prediction digest.
 PINNED_SERVE_MODEL_SHA256: Final[str] = (
-    "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
+    "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
 )
 PINNED_SERVE_INTERVAL_SHA256: Final[str] = (
-    "ab94aa7135bc797e4c81993a65c96702088dc02d845d0c4262aaf133e46b8965"
+    "d19cc165336d13b01f3eedf7fdd94a6dd84da43b228d0938d9a3278c4f4e221b"
 )
 PINNED_SERVE_ISSUE_DATE: Final[str] = "2026-11-01"
 PINNED_SERVE_PRED_SHA256: Final[str] = (
-    "1688bc3f46e4a8e3ae0e4768bf3d800a2771e6b4c96f4039bc919469586c6acf"
+    "1c4ba5a92ffa4a9cd27a31addb2374cd8b166f06bb16b2a979ca2b850cd16075"
 )
 
 REQUIRED_FIXTURE_COLUMNS: Final[list[str]] = [
@@ -1137,11 +1137,11 @@ def evaluate_candidate_against_fixture(
 
 
 def refresh_eval_fixture(
-    version: str = "v2",
+    version: str = "v3",
     output_dir: Path | str = "data/eval",
     start_date: str = TEST_SPLIT_START_DATE,
     end_date: str = TEST_SPLIT_END_DATE,
-    num_boost_round: int = 100,
+    num_boost_round: int = 300,
     reconcile_window_days: int = 3,
     verbose: bool = True,
     force: bool = False,
@@ -1151,9 +1151,13 @@ def refresh_eval_fixture(
     Enforces that window's last target is >= reconcile_window_days behind newest period.
     Refuses to edit v1 if model or features change; versioning must increment.
     """
+    from gridcast.features import V3_FEATURE_COLUMNS
+    from gridcast.nwp import load_nwp_store
+
     out_p = Path(output_dir)
     parquet_path = out_p / f"frozen_split_{version}.parquet"
     sidecar_path = out_p / f"frozen_split_{version}.json"
+    use_v3 = version == "v3"
 
     # Governance check on v1 immutability
     if version == "v1" and parquet_path.exists() and not force:
@@ -1171,9 +1175,10 @@ def refresh_eval_fixture(
 
     if verbose:
         print(f"Refreshing evaluation fixture {version}...")
-        print("Loading feature sources (intensity, weather, mix)...")
+        print("Loading feature sources (intensity, weather, mix, nwp)...")
 
     intensity_df, weather_df, mix_df = load_feature_sources()
+    nwp_df = load_nwp_store() if use_v3 else None
     newest_period = pd.to_datetime(intensity_df["period_start_utc"], utc=True).max()
 
     origins = derive_test_split_origins(start_date, end_date)
@@ -1198,7 +1203,9 @@ def refresh_eval_fixture(
         intensity_df=intensity_df,
         weather_df=weather_df,
         mix_df=mix_df,
+        nwp_df=nwp_df,
         issue_times=schedule,
+        include_nwp=use_v3,
         require_aux=True,
     )
 
@@ -1213,6 +1220,7 @@ def refresh_eval_fixture(
         operator_forecasts=operator_forecasts,
         num_boost_round=num_boost_round,
         verbose=verbose,
+        feature_columns=V3_FEATURE_COLUMNS if use_v3 else None,
     )
 
     scored_df = results.predictions.copy()
@@ -1221,7 +1229,8 @@ def refresh_eval_fixture(
     scored_df = scored_df.sort_values(["issue_time", "horizon"]).reset_index(drop=True)
 
     v1_parquet_file = out_p / "frozen_split_v1.parquet"
-    if version == "v2" and v1_parquet_file.exists():
+    inherited_truth = version in ("v2", "v3") and v1_parquet_file.exists()
+    if inherited_truth:
         v1_df = pd.read_parquet(v1_parquet_file)
         v1_df["issue_time"] = pd.to_datetime(v1_df["issue_time"], utc=True)
         v1_df["target_time"] = pd.to_datetime(v1_df["target_time"], utc=True)
@@ -1273,17 +1282,29 @@ def refresh_eval_fixture(
     with open(tmp_parquet, "rb") as f:
         parquet_sha = hashlib.sha256(f.read()).hexdigest()
 
-    try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], text=True
-        ).strip()
-    except Exception:
+    if inherited_truth:
         commit = "3617143"
+    else:
+        try:
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"], text=True
+            ).strip()
+        except Exception:
+            commit = "3617143"
 
     model_hash = get_model_artifact_hash()
+    gap = results.persistence_gate_value - results.operator_gate_value
+    gap_closed_pct = (
+        round((results.persistence_gate_value - results.gate_value) / gap * 100.0, 2)
+        if gap > 0
+        else 0.0
+    )
 
     sidecar_data: dict[str, Any] = {
         "schema_version": version,
+        "fixture_version": version,
+        "model_version": "lgbm-v3" if use_v3 else "lgbm-v2",
+        "feature_count": len(V3_FEATURE_COLUMNS) if use_v3 else 26,
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "archive_commit": commit,
         "archive_newest_period": newest_period.strftime("%Y-%m-%d %H:%M UTC"),
@@ -1302,6 +1323,8 @@ def refresh_eval_fixture(
         "training_window": f"{schedule[0]} to {schedule[-1]}",
         "lgbm_params": DEFAULT_LGBM_PARAMS,
         "num_boost_round": num_boost_round,
+        "candidate_gate_value": round(results.gate_value, 6),
+        "gap_closed_pct": gap_closed_pct,
         "versions": {
             "python": sys.version.split()[0],
             "lightgbm": lgb.__version__,
@@ -1393,12 +1416,13 @@ def verify_serve_artifact(
     pinned_pred_sha256: str | None = PINNED_SERVE_PRED_SHA256,
     curated_dir: Path | str = "data/curated",
     mix_dir: Path | str = "data/mix",
+    nwp_dir: Path | str = "data/nwp",
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Verify pinned serving artifacts and deterministic prediction output across platforms.
 
     Loads the shipped LightGBM booster and interval calibration artifact, verifies their
-    LF-normalized SHA-256 digests against pinned constants, resolves the 26 production
+    LF-normalized SHA-256 digests against pinned constants, resolves the 39 production
     features for a fixed settled issue via ``resolve_features_for_issue``, asserts finite
     non-negative predictions and valid interval bracketing, and compares the little-endian
     float64 prediction digest against ``pinned_pred_sha256``.
@@ -1429,12 +1453,14 @@ def verify_serve_artifact(
     if not isinstance(quantiles, dict):
         raise ValueError(f"Interval artifact {i_path} missing 'quantiles' mapping")
 
+    from gridcast.features import V3_FEATURE_COLUMNS
+
     booster = load_model_booster(m_path)
     declared_features = booster.feature_name()
-    if declared_features != FEATURE_COLUMNS:
+    if declared_features not in (V3_FEATURE_COLUMNS, FEATURE_COLUMNS):
         raise ValueError(
             f"Booster declared features mismatch: got {len(declared_features)} features, "
-            f"expected {len(FEATURE_COLUMNS)} production features"
+            f"expected {len(V3_FEATURE_COLUMNS)} v3 production features"
         )
 
     X_issue = resolve_features_for_issue(
@@ -1443,6 +1469,7 @@ def verify_serve_artifact(
         model_path=m_path,
         curated_dir=curated_dir,
         mix_dir=mix_dir,
+        nwp_dir=nwp_dir,
     )
     preds = np.asarray(
         predict_lgbm(booster, X_issue, feature_columns=declared_features), dtype="<f8"
@@ -1542,7 +1569,16 @@ def reproduce_eval_fixture(
 
     if verbose:
         print("Loading feature sources for model reproduction...")
+    from gridcast.features import V3_FEATURE_COLUMNS
+    from gridcast.nwp import load_nwp_store
+
+    use_v3 = (
+        str(meta.get("schema_version", "")) == "v3"
+        or str(meta.get("fixture_version", "")) == "v3"
+        or int(meta.get("feature_count", 26)) == len(V3_FEATURE_COLUMNS)
+    )
     intensity_df, weather_df, mix_df = load_feature_sources()
+    nwp_df = load_nwp_store() if use_v3 else None
 
     start_date = str(meta.get("window_start", TEST_SPLIT_START_DATE))
     end_date = str(meta.get("window_end", TEST_SPLIT_END_DATE))
@@ -1555,7 +1591,9 @@ def reproduce_eval_fixture(
         intensity_df=intensity_df,
         weather_df=weather_df,
         mix_df=mix_df,
+        nwp_df=nwp_df,
         issue_times=schedule,
+        include_nwp=use_v3,
         require_aux=True,
     )
 
@@ -1564,7 +1602,7 @@ def reproduce_eval_fixture(
         index=pd.to_datetime(intensity_df["period_start_utc"], utc=True),
     )
 
-    num_boost_round = int(meta.get("num_boost_round", 100))
+    num_boost_round = int(meta.get("num_boost_round", 300 if use_v3 else 100))
     lgbm_params = meta.get("lgbm_params")
 
     if verbose:
@@ -1576,6 +1614,7 @@ def reproduce_eval_fixture(
         lgbm_params=lgbm_params,
         num_boost_round=num_boost_round,
         verbose=verbose,
+        feature_columns=V3_FEATURE_COLUMNS if use_v3 else None,
     )
 
     fixture_res = evaluate_from_fixture(

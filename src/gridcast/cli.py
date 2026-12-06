@@ -50,6 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ingest generation mix data (NESO).",
     )
     ingest_parser.add_argument(
+        "--nwp",
+        action="store_true",
+        default=False,
+        help="Ingest 3-hub Wind (100m) & Solar NWP data (Open-Meteo previous-runs + live forward).",
+    )
+    ingest_parser.add_argument(
         "--days",
         type=int,
         default=None,
@@ -187,8 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument(
         "--num-boost-round",
         type=int,
-        default=100,
-        help="Number of boosting iterations (default: 100).",
+        default=300,
+        help="Number of boosting iterations (default: 300).",
     )
 
     backtest_parser = subparsers.add_parser(
@@ -222,8 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     backtest_parser.add_argument(
         "--num-boost-round",
         type=int,
-        default=100,
-        help="Number of boosting iterations per fold (default: 100).",
+        default=300,
+        help="Number of boosting iterations per fold (default: 300).",
     )
     backtest_parser.add_argument(
         "--no-fail-on-gate",
@@ -240,14 +246,14 @@ def build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument(
         "--fixture",
         type=str,
-        default="data/eval/frozen_split_v2.parquet",
-        help="Path to frozen split parquet fixture (default: data/eval/frozen_split_v2.parquet).",
+        default="data/eval/frozen_split_v3.parquet",
+        help="Path to frozen split parquet fixture (default: data/eval/frozen_split_v3.parquet).",
     )
     eval_parser.add_argument(
         "--sidecar",
         type=str,
-        default="data/eval/frozen_split_v2.json",
-        help="Path to fixture sidecar metadata JSON (default: data/eval/frozen_split_v2.json).",
+        default="data/eval/frozen_split_v3.json",
+        help="Path to fixture sidecar metadata JSON (default: data/eval/frozen_split_v3.json).",
     )
     eval_parser.add_argument(
         "--candidate",
@@ -297,8 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
     eval_refresh_parser.add_argument(
         "--version",
         type=str,
-        default="v2",
-        help="Fixture version identifier (default: v2).",
+        default="v3",
+        help="Fixture version identifier (default: v3).",
     )
     eval_refresh_parser.add_argument(
         "--output-dir",
@@ -321,8 +327,8 @@ def build_parser() -> argparse.ArgumentParser:
     eval_refresh_parser.add_argument(
         "--num-boost-round",
         type=int,
-        default=100,
-        help="Number of boosting iterations per fold (default: 100).",
+        default=300,
+        help="Number of boosting iterations per fold (default: 300).",
     )
     eval_refresh_parser.add_argument(
         "--reconcile-window-days",
@@ -347,14 +353,14 @@ def build_parser() -> argparse.ArgumentParser:
     eval_reproduce_parser.add_argument(
         "--fixture",
         type=str,
-        default="data/eval/frozen_split_v2.parquet",
-        help="Path to frozen split parquet fixture (default: data/eval/frozen_split_v2.parquet).",
+        default="data/eval/frozen_split_v3.parquet",
+        help="Path to frozen split parquet fixture (default: data/eval/frozen_split_v3.parquet).",
     )
     eval_reproduce_parser.add_argument(
         "--sidecar",
         type=str,
-        default="data/eval/frozen_split_v2.json",
-        help="Path to fixture sidecar metadata JSON (default: data/eval/frozen_split_v2.json).",
+        default="data/eval/frozen_split_v3.json",
+        help="Path to fixture sidecar metadata JSON (default: data/eval/frozen_split_v3.json).",
     )
     eval_reproduce_parser.add_argument(
         "--max-pred-tolerance",
@@ -398,8 +404,8 @@ def build_parser() -> argparse.ArgumentParser:
     eval_serve_parser.add_argument(
         "--interval-path",
         type=str,
-        default="data/models/interval_v2.json",
-        help="Path to pinned interval artifact (default: data/models/interval_v2.json).",
+        default="data/models/interval_v3.json",
+        help="Path to pinned interval artifact (default: data/models/interval_v3.json).",
     )
     eval_serve_parser.add_argument(
         "--issue-date",
@@ -509,8 +515,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument(
         "--interval-path",
         type=str,
-        default="data/models/interval_v2.json",
-        help="Path to interval artifact (default: data/models/interval_v2.json).",
+        default="data/models/interval_v3.json",
+        help="Path to interval artifact (default: data/models/interval_v3.json).",
     )
     serve_parser.add_argument(
         "--curated-dir",
@@ -531,15 +537,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_train_cli(
     output_path: Path | str = "data/models/lgbm_model.txt",
-    num_boost_round: int = 100,
+    num_boost_round: int = 300,
 ) -> int:
-    """Train primary LightGBM model on curated training dataset and save artifact."""
+    """Train primary lgbm-v3 LightGBM model on curated + mix + 3-hub NWP stores."""
     from pathlib import Path
 
+    from gridcast.features import V3_FEATURE_COLUMNS
     from gridcast.models import model_artifact_hash, train_lgbm
+    from gridcast.nwp import load_nwp_store
 
-    print("Loading feature sources (intensity, weather, mix)...")
+    print("Loading feature sources (intensity, weather, mix, nwp)...")
     intensity_df, weather_df, mix_df = load_feature_sources()
+    nwp_df = load_nwp_store()
     latest_date = intensity_df["period_start_utc"].max().tz_convert("Europe/London").date()
     if weather_df is not None and not weather_df.empty:
         max_weather_date = weather_df["period_start_utc"].max().tz_convert("Europe/London").date()
@@ -555,11 +564,13 @@ def run_train_cli(
         intensity_df=intensity_df,
         weather_df=weather_df,
         mix_df=mix_df,
+        nwp_df=nwp_df,
         issue_times=schedule,
+        include_nwp=True,
         require_aux=True,
     )
     print(f"Selecting non-null training arrays from {len(frame)} rows...")
-    X_train, y_train = select_training_arrays(frame)
+    X_train, y_train = select_training_arrays(frame, feature_columns=V3_FEATURE_COLUMNS)
     print(f"Training LightGBM model on {len(X_train)} samples with {X_train.shape[1]} features...")
     booster = train_lgbm(X_train, y_train, num_boost_round=num_boost_round)
     model_hash = model_artifact_hash(booster)
@@ -577,7 +588,7 @@ def run_backtest_cli(
     threshold: float | None = 35.0,
     start_date: str | None = None,
     end_date: str | None = None,
-    num_boost_round: int = 100,
+    num_boost_round: int = 300,
     verbose: bool = True,
     fail_on_gate: bool = False,
 ) -> int:
@@ -591,6 +602,8 @@ def run_backtest_cli(
         evaluate_gate,
         run_rolling_origin_backtest,
     )
+    from gridcast.features import V3_FEATURE_COLUMNS
+    from gridcast.nwp import load_nwp_store
 
     resolved_start = start_date or TEST_SPLIT_START_DATE
     resolved_end = end_date or TEST_SPLIT_END_DATE
@@ -601,6 +614,7 @@ def run_backtest_cli(
     if verbose:
         print("Loading feature sources for backtest...")
     intensity_df, weather_df, mix_df = load_feature_sources()
+    nwp_df = load_nwp_store()
 
     frame_start = "2024-11-08"
     schedule = default_issue_schedule(frame_start, resolved_end)
@@ -613,7 +627,9 @@ def run_backtest_cli(
         intensity_df=intensity_df,
         weather_df=weather_df,
         mix_df=mix_df,
+        nwp_df=nwp_df,
         issue_times=schedule,
+        include_nwp=True,
         require_aux=True,
     )
 
@@ -628,6 +644,7 @@ def run_backtest_cli(
         operator_forecasts=operator_forecasts,
         num_boost_round=num_boost_round,
         verbose=verbose,
+        feature_columns=V3_FEATURE_COLUMNS,
     )
 
     if verbose:
@@ -655,8 +672,8 @@ def run_backtest_cli(
 
 
 def run_eval_cli(
-    fixture_path: Path | str = "data/eval/frozen_split_v2.parquet",
-    sidecar_path: Path | str | None = "data/eval/frozen_split_v2.json",
+    fixture_path: Path | str = "data/eval/frozen_split_v3.parquet",
+    sidecar_path: Path | str | None = "data/eval/frozen_split_v3.json",
     verbose: bool = True,
     pinned_sha256: str | None = None,
     candidate_path: Path | str | None = None,
@@ -737,8 +754,8 @@ def run_gate_negative_cli(
 
 
 def run_eval_reproduce_cli(
-    fixture_path: Path | str = "data/eval/frozen_split_v2.parquet",
-    sidecar_path: Path | str = "data/eval/frozen_split_v2.json",
+    fixture_path: Path | str = "data/eval/frozen_split_v3.parquet",
+    sidecar_path: Path | str = "data/eval/frozen_split_v3.json",
     max_pred_tolerance: float = 0.0,
     gate_value_tolerance: float = 0.0,
     verbose: bool = True,
@@ -762,7 +779,7 @@ def run_eval_reproduce_cli(
 
 def run_eval_serve_cli(
     model_path: Path | str = "data/models/lgbm_model.txt",
-    interval_path: Path | str = "data/models/interval_v2.json",
+    interval_path: Path | str = "data/models/interval_v3.json",
     issue_date: str = "2026-11-01",
     curated_dir: Path | str = "data/curated",
     mix_dir: Path | str = "data/mix",
@@ -1003,12 +1020,17 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         else:
             if args.catch_up:
-                target_store = (
-                    Path("data/weather")
-                    if args.weather
-                    else (Path("data/mix") if args.mix else Path("data/curated"))
-                )
-                days = compute_catch_up_days(target_store, today=today)
+                if args.nwp:
+                    from gridcast.nwp import compute_nwp_catch_up_days
+
+                    days = compute_nwp_catch_up_days(Path("data/nwp"), today=today)
+                else:
+                    target_store = (
+                        Path("data/weather")
+                        if args.weather
+                        else (Path("data/mix") if args.mix else Path("data/curated"))
+                    )
+                    days = compute_catch_up_days(target_store, today=today)
             else:
                 days = (
                     args.recent
@@ -1028,6 +1050,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.mix:
             summary = ingest_mix_range(start=start_date, end=end_date, force=args.force)
             return 1 if summary.failures > 0 else 0
+
+        if args.nwp:
+            from gridcast.nwp import ingest_nwp_range
+
+            nwp_summary = ingest_nwp_range(
+                start_date=start_date,
+                end_date=end_date,
+                include_forward_days=2,
+                today_london=today,
+            )
+            print(
+                f"NWP ingest complete: historical={nwp_summary['historical_partitions_written']}, "
+                f"live_forward={nwp_summary['live_partitions_written']}"
+            )
+            return 0
 
         summary = ingest_range(start=start_date, end=end_date, force=args.force)
 

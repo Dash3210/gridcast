@@ -1,5 +1,8 @@
 {
   "lightgbm_version": "4.7.0",
-  "model_sha256": "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310",
-  "interval_sha256": "ab94aa7135bc797e4c81993a65c96702088dc02d845d0c4262aaf133e46b8965"
+  "model_version": "lgbm-v3",
+  "model_sha256": "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556",
+  "interval_sha256": "d19cc165336d13b01f3eedf7fdd94a6dd84da43b228d0938d9a3278c4f4e221b",
+  "training_window": "2024-11-08 to 2026-11-30",
+  "feature_count": 39
 }

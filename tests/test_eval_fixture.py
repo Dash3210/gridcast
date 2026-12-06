@@ -115,7 +115,7 @@ def test_frozen_fixture_sidecar_metadata() -> None:
 
     assert meta["row_count"] == 1440
     assert len(meta["origins"]) == 15
-    assert meta["num_boost_round"] == 100
+    assert meta["num_boost_round"] == 300
 
     # Verify version metadata contains python, lightgbm, pandas, numpy
     versions = meta["versions"]
@@ -708,9 +708,39 @@ def test_v2_fixture_retains_v1_and_shares_truth_columns() -> None:
     # Assert candidate_pred changed
     assert not v1_df["candidate_pred"].equals(v2_df["candidate_pred"])
 
-    # Evaluate v2
-    res = evaluate_from_fixture(parquet_path=v2_parquet, sidecar_path=v2_sidecar, verbose=False)
+    # Evaluate v2 with its explicit historical SHA-256 pin
+    res = evaluate_from_fixture(
+        parquet_path=v2_parquet,
+        sidecar_path=v2_sidecar,
+        pinned_sha256="87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51",
+        verbose=False,
+    )
     assert math.isclose(res.gate_value, 39.118459, abs_tol=1e-5)
+
+    # Also verify frozen_split_v3.parquet shares identical 7 truth columns and beats v2
+    v3_parquet = Path("data/eval/frozen_split_v3.parquet")
+    v3_sidecar = Path("data/eval/frozen_split_v3.json")
+    assert v3_parquet.exists(), "frozen_split_v3.parquet missing"
+    assert v3_sidecar.exists(), "frozen_split_v3.json missing"
+    v3_df = pd.read_parquet(v3_parquet)
+    assert len(v3_df) == 1440
+    for col in truth_columns:
+        if pd.api.types.is_datetime64_any_dtype(v2_df[col]):
+            b2 = v2_df[col].astype("int64").to_numpy().tobytes()
+            b3 = v3_df[col].astype("int64").to_numpy().tobytes()
+        else:
+            b2 = v2_df[col].to_numpy().tobytes()
+            b3 = v3_df[col].to_numpy().tobytes()
+        assert hashlib.sha256(b2).hexdigest() == hashlib.sha256(b3).hexdigest(), (
+            f"Truth column {col} byte hash mismatch between v2 and v3"
+        )
+    assert not v2_df["candidate_pred"].equals(v3_df["candidate_pred"])
+    res_v3 = evaluate_from_fixture(
+        parquet_path=v3_parquet,
+        sidecar_path=v3_sidecar,
+        verbose=False,
+    )
+    assert math.isclose(res_v3.gate_value, 22.197535, abs_tol=1e-4)
 
 
 def test_verify_serve_artifact_passes_and_is_bitwise_deterministic(
@@ -724,7 +754,7 @@ def test_verify_serve_artifact_passes_and_is_bitwise_deterministic(
     assert res["model_sha256"] == PINNED_SERVE_MODEL_SHA256
     assert res["interval_sha256"] == PINNED_SERVE_INTERVAL_SHA256
     assert res["pred_sha256"] == PINNED_SERVE_PRED_SHA256
-    assert res["feature_count"] == 26
+    assert res["feature_count"] == 39
     assert res["row_count"] == 96
     assert res["pin_match_delta"] == 0.0
     assert res["repeat_delta"] == 0.0
@@ -766,8 +796,8 @@ def test_verify_serve_artifact_refuses_missing_or_corrupted_interval(tmp_path: P
     corrupted_interval = tmp_path / "corrupted_interval.json"
     original_text = DEFAULT_INTERVAL_PATH.read_text(encoding="utf-8")
     corrupted_text = original_text.replace(
-        '"empirical_coverage_validation": 0.7931',
-        '"empirical_coverage_validation": 0.5',
+        '"empirical_validation_coverage_pct": 79.31',
+        '"empirical_validation_coverage_pct": 50.0',
     )
     corrupted_interval.write_text(corrupted_text, encoding="utf-8")
     corrupted_sha = hashlib.sha256(corrupted_text.encode("utf-8")).hexdigest()

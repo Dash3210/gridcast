@@ -750,3 +750,27 @@ def test_recorded_source_gaps_are_justified() -> None:
             f"Gap {start} filed under {row['local_date']} but falls on {local.date()}"
         )
 
+
+def test_nwp_dataset_integrity() -> None:
+    """Assert 3-hub NWP partitions cover the archive window with non-null forecast leads."""
+    from gridcast.nwp import NWP_DIR_DEFAULT, NWP_SCHEMA_COLUMNS, NWP_VALUE_COLUMNS
+
+    assert NWP_DIR_DEFAULT.exists(), f"NWP directory missing at {NWP_DIR_DEFAULT}"
+    files = sorted(NWP_DIR_DEFAULT.glob("date=*.parquet"))
+    assert len(files) >= 700, f"Expected full historical NWP store, found {len(files)} partitions"
+
+    today_london = datetime.now(LONDON_TZ).date()
+    day = date(2024, 11, 1)
+    while day < today_london:
+        p = NWP_DIR_DEFAULT / f"date={day.isoformat()}.parquet"
+        assert p.exists(), f"Missing historical NWP partition for {day}: {p}"
+        df = pd.read_parquet(p)
+        assert list(df.columns) == NWP_SCHEMA_COLUMNS, f"NWP schema mismatch on {day}"
+        assert len(df) in (23, 24, 25), f"Unexpected hourly row count {len(df)} on {day}"
+        assert (df["source_kind"] == "previous_runs").all(), (
+            f"Historical NWP partition {day} must contain only previous_runs rows"
+        )
+        for col in NWP_VALUE_COLUMNS:
+            assert not df[col].isna().any(), f"Null values in {col} on {day}"
+        day += timedelta(days=1)
+

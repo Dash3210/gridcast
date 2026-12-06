@@ -113,7 +113,7 @@ def test_evaluate_gate_on_pinned_fixture_passes_with_provenance(
     assert "Operator MAE (val):        9.649 gCO2/kWh" in captured
     assert f"Fixture SHA-256:             {PINNED_EVAL_FIXTURE_SHA256}" in captured
     assert "Archive commit:              3617143" in captured
-    assert "Candidate GATE_VALUE:        39.118 gCO2/kWh" in captured
+    assert "Candidate GATE_VALUE:        22.198 gCO2/kWh" in captured
     assert "Operator GATE_VALUE (NESO):  11.666 gCO2/kWh" in captured
     assert "Persistence GATE_VALUE:      53.741 gCO2/kWh" in captured
     assert "Seasonal-Naive GATE_VALUE:   51.495 gCO2/kWh" in captured
@@ -237,13 +237,13 @@ def test_run_eval_cli_uses_reference_when_candidate_absent(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """When candidate_split.parquet is absent, make eval scores frozen_split_v2.parquet -> PASS."""
+    """When candidate_split.parquet is absent, make eval scores frozen_split_v3.parquet -> PASS."""
     absent_candidate = tmp_path / "candidate_split.parquet"
     monkeypatch.setattr("gridcast.backtest.DEFAULT_CANDIDATE_FIXTURE_PARQUET", absent_candidate)
     rc = run_eval_cli(verbose=True)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "Candidate GATE_VALUE:        39.118 gCO2/kWh" in out
+    assert "Candidate GATE_VALUE:        22.198 gCO2/kWh" in out
     assert "GATE VERDICT: PASS" in out
 
 

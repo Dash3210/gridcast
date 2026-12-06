@@ -50,6 +50,8 @@ from gridcast.features import (
     FEATURE_COLUMNS,
     LONDON_TZ,
     MIX_DIR_DEFAULT,
+    NWP_DIR_DEFAULT,
+    V3_FEATURE_COLUMNS,
     build_example_frame,
     issue_time_for_date,
     select_model_inputs,
@@ -68,13 +70,13 @@ __all__: list[str] = []
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_PATH: Path = Path("data/models/lgbm_model.txt")
-DEFAULT_INTERVAL_PATH: Path = Path("data/models/interval_v2.json")
+DEFAULT_INTERVAL_PATH: Path = Path("data/models/interval_v3.json")
 DEFAULT_RUNTIME_PATH: Path = Path("data/models/runtime.json")
 DEFAULT_SCORES_PATH: Path = Path("data/scoreboard/scores.csv")
-MODEL_VERSION: str = "lgbm-v2"
-GATE_VALUE: float = 39.118
-TRAINING_WINDOW: str = "2024-11-08 to 2026-11-07"
-TRAINING_DATE: str = "2026-11-07"
+MODEL_VERSION: str = "lgbm-v3"
+GATE_VALUE: float = 22.198
+TRAINING_WINDOW: str = "2024-11-08 to 2026-11-30"
+TRAINING_DATE: str = "2026-11-30"
 
 # Single source of truth for the publish deadline: nightly ingest cron runs at 02:17 UTC
 # with measured 6.5-7.3h platform ingest delay (landing at 08:50-09:36 UTC).
@@ -89,28 +91,49 @@ def parse_publish_deadline(deadline_str: str = PUBLISH_DEADLINE_UTC) -> tuple[in
     return int(hour_str), int(minute_str)
 
 
+def _dir_mtime_signature(store_dir: Path | str | None) -> tuple[int, str, float]:
+    """Return a fast (file_count, latest_name, max_mtime) signature across parquet partitions."""
+    if store_dir is None:
+        return (0, "", 0.0)
+    d_p = Path(store_dir)
+    if not d_p.exists():
+        return (0, "", 0.0)
+    partitions = sorted(d_p.glob("date=*.parquet"))
+    if not partitions:
+        partitions = sorted(d_p.glob("*.parquet"))
+    if not partitions:
+        return (0, "", 0.0)
+    max_mtime = 0.0
+    for p in partitions:
+        try:
+            mt = p.stat().st_mtime
+            if mt > max_mtime:
+                max_mtime = mt
+        except OSError:
+            continue
+    return (len(partitions), partitions[-1].name, max_mtime)
+
+
 def get_curated_freshness(
     curated_dir: Path | str = CURATED_DIR_DEFAULT,
-) -> tuple[datetime | None, float]:
-    """Return curated freshness token: (newest_period_start_utc, latest_partition_mtime)."""
+    mix_dir: Path | str | None = None,
+    nwp_dir: Path | str | None = None,
+) -> tuple[Any, ...]:
+    """Return composite freshness token covering curated, mix, and NWP parquet stores."""
     c_p = Path(curated_dir)
-    if not c_p.exists():
-        return (None, 0.0)
-    partitions = sorted(c_p.glob("date=*.parquet"))
-    if not partitions:
-        partitions = sorted(c_p.glob("*.parquet"))
-    if not partitions:
-        return (None, 0.0)
-    latest_file = partitions[-1]
+    c_sig = _dir_mtime_signature(c_p)
     try:
-        mtime = latest_file.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    try:
-        freshness_dt: datetime | None = get_data_freshness_at(c_p)
+        freshness_dt: datetime | None = get_data_freshness_at(c_p) if c_sig[0] > 0 else None
     except Exception:
         freshness_dt = None
-    return (freshness_dt, mtime)
+    if mix_dir is None and nwp_dir is None:
+        return (freshness_dt, c_sig[2])
+    return (
+        freshness_dt,
+        c_sig,
+        _dir_mtime_signature(mix_dir),
+        _dir_mtime_signature(nwp_dir),
+    )
 
 FEATURE_CACHE_TTL_SECONDS: float = 60.0
 FEATURE_CACHE_MAX_ENTRIES: int = 64
@@ -128,7 +151,9 @@ def _check_source_availability(
     weather_dir: Path | str | None,
     mix_df: pd.DataFrame | None,
     mix_dir: Path | str | None,
-) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None]:
+    nwp_df: pd.DataFrame | None = None,
+    nwp_dir: Path | str | None = NWP_DIR_DEFAULT,
+) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None, pd.DataFrame | None]:
     """Verify source stores and load DataFrames, failing if any feature's source is missing."""
     # 1. Intensity actuals
     if intensity_df is None:
@@ -176,13 +201,20 @@ def _check_source_availability(
                 )
 
     # 3. Generation mix
-    has_mix_features = any(f.startswith("mix_share_") for f in declared_features)
+    has_mix_features = any(
+        f.startswith("mix_share_") or f.startswith("mix_3h_") or f.startswith("mix_delta24h_")
+        for f in declared_features
+    )
     if mix_df is None:
         m_p = Path(mix_dir) if mix_dir is not None else None
         if m_p is None or not m_p.exists() or not any(m_p.glob("date=*.parquet")):
             if has_mix_features:
                 for feat in declared_features:
-                    if feat.startswith("mix_share_"):
+                    if (
+                        feat.startswith("mix_share_")
+                        or feat.startswith("mix_3h_")
+                        or feat.startswith("mix_delta24h_")
+                    ):
                         raise FeatureSourceGapError(
                             f"Startup check failed: model feature '{feat}' is unobtainable "
                             f"because generation mix source is missing or empty."
@@ -192,13 +224,40 @@ def _check_source_availability(
             mix_df = pd.read_parquet(m_p)
     if mix_df is not None and mix_df.empty and has_mix_features:
         for feat in declared_features:
-            if feat.startswith("mix_share_"):
+            if (
+                feat.startswith("mix_share_")
+                or feat.startswith("mix_3h_")
+                or feat.startswith("mix_delta24h_")
+            ):
                 raise FeatureSourceGapError(
                     f"Startup check failed: model feature '{feat}' is unobtainable "
                     f"because generation mix source is empty."
                 )
 
-    return intensity_df, weather_df, mix_df
+    # 4. 3-hub Wind & Solar NWP (ADR-036)
+    has_nwp_features = any(f.startswith("nwp_") for f in declared_features)
+    if nwp_df is None:
+        n_p = Path(nwp_dir) if nwp_dir is not None else None
+        if n_p is None or not n_p.exists() or not any(n_p.glob("date=*.parquet")):
+            if has_nwp_features:
+                for feat in declared_features:
+                    if feat.startswith("nwp_"):
+                        raise FeatureSourceGapError(
+                            f"Startup check failed: model feature '{feat}' is unobtainable "
+                            f"because NWP wind/solar source is missing or empty."
+                        )
+            nwp_df = None
+        else:
+            nwp_df = pd.read_parquet(n_p)
+    if nwp_df is not None and nwp_df.empty and has_nwp_features:
+        for feat in declared_features:
+            if feat.startswith("nwp_"):
+                raise FeatureSourceGapError(
+                    f"Startup check failed: model feature '{feat}' is unobtainable "
+                    f"because NWP wind/solar source is empty."
+                )
+
+    return intensity_df, weather_df, mix_df, nwp_df
 
 
 def resolve_features_for_issue(
@@ -211,6 +270,8 @@ def resolve_features_for_issue(
     intensity_df: pd.DataFrame | None = None,
     weather_df: pd.DataFrame | None = None,
     mix_df: pd.DataFrame | None = None,
+    nwp_dir: Path | str | None = NWP_DIR_DEFAULT,
+    nwp_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Resolve every feature the model declares from configured sources for an issue instant.
 
@@ -266,7 +327,7 @@ def resolve_features_for_issue(
         raise TypeError(f"Unsupported issue_time type: {type(issue_time)}")
 
     # Verify sources and load if necessary
-    int_df, w_df, m_df = _check_source_availability(
+    int_df, w_df, m_df, n_df = _check_source_availability(
         declared_features=declared_features,
         intensity_df=intensity_df,
         curated_dir=curated_dir,
@@ -274,16 +335,24 @@ def resolve_features_for_issue(
         weather_dir=weather_dir,
         mix_df=mix_df,
         mix_dir=mix_dir,
+        nwp_df=nwp_df,
+        nwp_dir=nwp_dir,
     )
 
     has_weather_features = any(f.startswith("temperature") for f in declared_features)
+    has_nwp_features = any(
+        f.startswith("nwp_") or f.startswith("mix_3h_") or f.startswith("mix_delta24h_")
+        for f in declared_features
+    )
     try:
         frame = build_example_frame(
             intensity_df=int_df,
             weather_df=w_df,
             mix_df=m_df,
+            nwp_df=n_df,
             issue_times=[issue_ts],
             include_weather=has_weather_features,
+            include_nwp=has_nwp_features,
             require_aux=False,
         )
     except Exception as e:
@@ -322,6 +391,8 @@ def check_startup_servability(
     intensity_df: pd.DataFrame | None = None,
     weather_df: pd.DataFrame | None = None,
     mix_df: pd.DataFrame | None = None,
+    nwp_dir: Path | str | None = NWP_DIR_DEFAULT,
+    nwp_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Verify that all features declared by the model can be resolved at service startup.
 
@@ -366,6 +437,8 @@ def check_startup_servability(
         intensity_df=intensity_df,
         weather_df=weather_df,
         mix_df=mix_df,
+        nwp_dir=nwp_dir,
+        nwp_df=nwp_df,
     )
 
 
@@ -430,19 +503,23 @@ class ServiceState:
         interval_path: Path,
         curated_dir: Path,
         scores_path: Path,
+        mix_dir: Path = MIX_DIR_DEFAULT,
+        nwp_dir: Path = NWP_DIR_DEFAULT,
     ) -> None:
         self._snapshot = snapshot
         self.model_path = model_path
         self.interval_path = interval_path
         self.curated_dir = curated_dir
         self.scores_path = scores_path
+        self.mix_dir = mix_dir
+        self.nwp_dir = nwp_dir
         self._lock = threading.Lock()
         self._reload_lock = threading.Lock()
         self._cached_status: (
             tuple[
                 str,
                 date,
-                datetime | None,
+                Any,
                 pd.Timestamp,
                 bool,
                 str | None,
@@ -572,10 +649,11 @@ def get_served_issue_status(
     today_anchor_ts = issue_time_for_date(today_date)
     today_str = today_date.isoformat()
 
-    try:
-        freshness_dt: datetime | None = get_data_freshness_at(st.curated_dir)
-    except Exception:
-        freshness_dt = None
+    freshness_token = get_curated_freshness(
+        st.curated_dir,
+        mix_dir=st.mix_dir,
+        nwp_dir=st.nwp_dir,
+    )
 
     with st._lock:
         if st._cached_status is not None:
@@ -583,7 +661,7 @@ def get_served_issue_status(
             if (
                 c_sha == snap.content_sha256
                 and c_date == today_date
-                and c_freshness == freshness_dt
+                and c_freshness == freshness_token
             ):
                 return c_ts, c_is_curr, c_reason, c_df
 
@@ -592,13 +670,14 @@ def get_served_issue_status(
             issue_time=today_anchor_ts,
             booster=snap.booster,
             curated_dir=st.curated_dir,
-            mix_dir=MIX_DIR_DEFAULT,
+            mix_dir=st.mix_dir,
+            nwp_dir=st.nwp_dir,
         )
         with st._lock:
             st._cached_status = (
                 snap.content_sha256,
                 today_date,
-                freshness_dt,
+                freshness_token,
                 today_anchor_ts,
                 True,
                 None,
@@ -632,7 +711,8 @@ def get_served_issue_status(
                 issue_time=cand_ts,
                 booster=snap.booster,
                 curated_dir=st.curated_dir,
-                mix_dir=MIX_DIR_DEFAULT,
+                mix_dir=st.mix_dir,
+                nwp_dir=st.nwp_dir,
             )
             newest_ts = cand_ts
             newest_df = cand_df
@@ -654,7 +734,7 @@ def get_served_issue_status(
         st._cached_status = (
             snap.content_sha256,
             today_date,
-            freshness_dt,
+            freshness_token,
             newest_ts,
             False,
             fallback_reason,
@@ -926,6 +1006,8 @@ def create_app(
     expected_interval_sha256: str | None = EXPECTED_INTERVAL_SHA256,
     expected_lightgbm_version: str | None = None,
     defer_startup: bool = False,
+    mix_dir: Path | str = MIX_DIR_DEFAULT,
+    nwp_dir: Path | str = NWP_DIR_DEFAULT,
 ) -> FastAPI:
     """Factory creating and configuring the gridcast FastAPI forecasting application."""
     init_lock = threading.Lock()
@@ -945,6 +1027,8 @@ def create_app(
         i_p = Path(interval_path)
         c_p = Path(curated_dir)
         s_p = Path(scores_path)
+        mx_p = Path(mix_dir)
+        nwp_p = Path(nwp_dir)
 
         # Initialise booster and intervals
         booster = load_model_booster(m_p)
@@ -967,6 +1051,8 @@ def create_app(
             interval_path=i_p,
             curated_dir=c_p,
             scores_path=s_p,
+            mix_dir=mx_p,
+            nwp_dir=nwp_p,
         )
 
     registry = CollectorRegistry()
@@ -1255,8 +1341,10 @@ def create_app(
 
             if "model_version" in scores_df.columns and "abs_error" in scores_df.columns:
                 mv_series = scores_df["model_version"].fillna("").astype(str)
+                v3_rows = scores_df.loc[mv_series == "lgbm-v3"]
+                cand_rows = v3_rows if not v3_rows.empty else scores_df.loc[mv_series == "lgbm-v2"]
                 _record_series_mae(
-                    scores_df.loc[mv_series == "lgbm-v2"],
+                    cand_rows,
                     series_name="candidate",
                     error_col="abs_error",
                     present_status="settled",
@@ -1364,11 +1452,16 @@ def create_app(
                     issue_time=served_ts,
                     booster=snap.booster,
                     curated_dir=st.curated_dir,
-                    mix_dir=MIX_DIR_DEFAULT,
+                    mix_dir=st.mix_dir,
+                    nwp_dir=st.nwp_dir,
                 )
         else:
             # Explicit date or issue_time anchor
-            freshness = get_curated_freshness(st.curated_dir)
+            freshness = get_curated_freshness(
+                st.curated_dir,
+                mix_dir=st.mix_dir,
+                nwp_dir=st.nwp_dir,
+            )
             cached_df = st.get_cached_features(anchor_ts, snap.content_sha256, freshness)
             if cached_df is not None:
                 feature_df = cached_df
@@ -1377,7 +1470,8 @@ def create_app(
                     issue_time=anchor_ts,
                     booster=snap.booster,
                     curated_dir=st.curated_dir,
-                    mix_dir=MIX_DIR_DEFAULT,
+                    mix_dir=st.mix_dir,
+                    nwp_dir=st.nwp_dir,
                 )
                 st.set_cached_features(anchor_ts, snap.content_sha256, freshness, feature_df)
             served_ts = anchor_ts
@@ -1524,13 +1618,15 @@ def create_app(
                     detail="Internal Server Error: Failed to reload model artifact.",
                 ) from e
 
-            expected_features = list(FEATURE_COLUMNS)
-            if new_booster.feature_name() != expected_features:
+            if new_booster.feature_name() not in (list(V3_FEATURE_COLUMNS), list(FEATURE_COLUMNS)):
                 raise HTTPException(
                     status_code=422,
                     detail={
                         "error": "ValidationError",
-                        "message": "Reloaded booster features do not match FEATURE_COLUMNS.",
+                        "message": (
+                            "Reloaded booster features do not match "
+                            "V3_FEATURE_COLUMNS or FEATURE_COLUMNS."
+                        ),
                     },
                 )
 

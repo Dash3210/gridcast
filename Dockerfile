@@ -2,14 +2,15 @@
 # Base image pinned by multi-arch manifest list SHA-256 digest (python:3.10-slim).
 #
 # Runtime data policy (baked operational snapshot + optional read-only mount overlay, single replica):
-# - Committed data/curated, data/mix, and data/scoreboard snapshot files are copied into the
-#   image so stateless deployments (such as Render free tier) boot and serve HTTP 200 on
+# - Committed data/curated, data/mix, data/nwp, and data/scoreboard snapshot files are copied into
+#   the image so stateless deployments (such as Render free tier) boot and serve HTTP 200 on
 #   /health, /ready, and /forecast immediately without external API dependency.
 # - In container orchestration or CI with live/updated stores, mount them read-only at runtime
 #   to cleanly overlay the baked snapshot:
 #     docker run --rm -p 8000:8000 \
 #       -v "$(pwd)/data/curated:/app/data/curated:ro" \
 #       -v "$(pwd)/data/mix:/app/data/mix:ro" \
+#       -v "$(pwd)/data/nwp:/app/data/nwp:ro" \
 #       -v "$(pwd)/data/scoreboard:/app/data/scoreboard:ro" \
 #       gridcast:latest
 # - Deployment topology: replicas: 1 (--workers 1). ModelSnapshot reload
@@ -60,10 +61,11 @@ ENV PATH="/opt/venv/bin:$PATH" \
 COPY --chown=gridcast:gridcast data/models ./data/models
 COPY --chown=gridcast:gridcast data/eval ./data/eval
 
-# Copy committed operational snapshot (curated, mix, scoreboard) so stateless
+# Copy committed operational snapshot (curated, mix, nwp, scoreboard) so stateless
 # deployments (e.g. Render free tier) serve immediately; runtime :ro mounts overlay these.
 COPY --chown=gridcast:gridcast data/curated ./data/curated
 COPY --chown=gridcast:gridcast data/mix ./data/mix
+COPY --chown=gridcast:gridcast data/nwp ./data/nwp
 COPY --chown=gridcast:gridcast data/scoreboard ./data/scoreboard
 
 # Build-time runtime integrity check: enforce LightGBM version and artifact hashes.

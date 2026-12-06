@@ -81,8 +81,8 @@ def test_health_endpoint_healthy(client: TestClient) -> None:
     data = response.json()
 
     assert data.get("status") == "healthy"
-    assert data.get("model_version") == "lgbm-v2"
-    assert "2026-11-07" in str(data.get("training_date", "")) or "2026-11-07" in str(
+    assert data.get("model_version") == "lgbm-v3"
+    assert "2026-11-30" in str(data.get("training_date", "")) or "2026-11-30" in str(
         data.get("training_window", "")
     )
     assert "data_freshness_at" in data
@@ -96,7 +96,7 @@ def test_health_endpoint_healthy(client: TestClient) -> None:
         or data.get("sha256") == model_sha
         or data.get("artifact_sha256") == model_sha
     )
-    assert data.get("feature_count") == 26
+    assert data.get("feature_count") == 39
     assert "interval_sha256" in data
     assert "served_issue_time" in data
     assert "is_current_issue" in data
@@ -531,7 +531,7 @@ def test_model_endpoint_matches_model_card(client: TestClient) -> None:
     data = response.json()
 
     # Check version
-    assert data.get("version") == "lgbm-v2" or data.get("model_version") == "lgbm-v2"
+    assert data.get("version") == "lgbm-v3" or data.get("model_version") == "lgbm-v3"
 
     # Check sha256 equals data/models/lgbm_model.txt
     expected_sha = get_model_artifact_hash("data/models/lgbm_model.txt")
@@ -542,13 +542,13 @@ def test_model_endpoint_matches_model_card(client: TestClient) -> None:
 
     # Check training window
     assert "2024-11-08" in str(data.get("training_window", ""))
-    assert "2026-11-07" in str(data.get("training_window", ""))
+    assert "2026-11-30" in str(data.get("training_window", ""))
 
     # Check feature count
-    assert data.get("feature_count") == 26
+    assert data.get("feature_count") == 39
 
     # Check interval sha256
-    interval_file = Path("data/models/interval_v2.json")
+    interval_file = Path("data/models/interval_v3.json")
     assert interval_file.exists()
     expected_interval_sha = hashlib.sha256(
         interval_file.read_text(encoding="utf-8").encode("utf-8")
@@ -599,7 +599,7 @@ def test_reload_endpoint_missing_artifact_returns_500_and_keeps_booster(
     model_text = Path("data/models/lgbm_model.txt").read_text(encoding="utf-8")
     model_file.write_text(model_text, encoding="utf-8")
     interval_file = tmp_path / "interval.json"
-    interval_text = Path("data/models/interval_v2.json").read_text(encoding="utf-8")
+    interval_text = Path("data/models/interval_v3.json").read_text(encoding="utf-8")
     interval_file.write_text(interval_text, encoding="utf-8")
 
     custom_app = create_app(model_path=model_file, interval_path=interval_file)
@@ -636,15 +636,20 @@ def test_feature_path_row_for_row_equality() -> None:
     sample_issue = SAMPLE_ISSUE_DATE
     api_frame = resolve_features_for_issue(sample_issue)
 
+    from gridcast.nwp import load_nwp_store
+
     int_df = pd.read_parquet(CURATED_DIR_DEFAULT)
     mix_df = pd.read_parquet("data/mix")
+    nwp_df = load_nwp_store()
     sample_ts = issue_time_for_date(sample_issue)
     backtest_frame = build_example_frame(
         intensity_df=int_df,
         weather_df=None,
         mix_df=mix_df,
+        nwp_df=nwp_df,
         issue_times=[sample_ts],
         include_weather=False,
+        include_nwp=True,
         require_aux=False,
     )
 
@@ -780,7 +785,7 @@ def test_check_startup_servability_with_preloaded_df() -> None:
     int_df = pd.read_parquet(CURATED_DIR_DEFAULT)
     df = check_startup_servability(intensity_df=int_df)
     assert len(df) == 96
-    assert len(df.columns) == 26
+    assert len(df.columns) == 39
 
 
 def test_sync_mae_metrics_with_candidate_data(tmp_path: Path) -> None:
@@ -2027,7 +2032,7 @@ def test_0300_stale_archive_all_endpoints_and_empty_store_503(tmp_path: Path) ->
 
         r_model = c.get("/model")
         assert r_model.status_code == 200
-        assert r_model.json()["version"] == "lgbm-v2"
+        assert r_model.json()["version"] == "lgbm-v3"
 
     # Empty curated archive: nothing servable -> /ready and /forecast return 503, others 200
     empty_curated = tmp_path / "empty_curated"
@@ -2207,6 +2212,41 @@ def test_metrics_operator_separates_sources_never_labels_partial_settled_and_cle
         cnt3 = next(f for f in fam3 if f.name == "gridcast_last_measured_mae_samples")
         assert len(mae3.samples) == 0
         assert len(cnt3.samples) == 0
+
+
+def test_nwp_mutation_invalidates_feature_cache_and_status(tmp_path: Path) -> None:
+    """R2 regression test: mutating or adding NWP partitions invalidates caches immediately."""
+    import os
+    import shutil
+
+    nwp_copy = tmp_path / "nwp"
+    nwp_copy.mkdir()
+    for d_str in ("2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03"):
+        src = Path("data/nwp") / f"date={d_str}.parquet"
+        shutil.copy2(src, nwp_copy / src.name)
+
+    app_nwp = create_app(nwp_dir=nwp_copy)
+    with TestClient(app_nwp) as c:
+        r1 = c.get("/forecast?date=2026-11-01&hours=48")
+        assert r1.status_code == 200
+        val1 = r1.json()["points"][0]["value"]
+
+        # Mutate NWP partition inside 60s TTL and bump mtime so signature changes
+        target_p = nwp_copy / "date=2026-11-01.parquet"
+        df_nwp = pd.read_parquet(target_p)
+        for col in df_nwp.columns:
+            if col.startswith("wind100_"):
+                df_nwp[col] = 85.0
+        df_nwp.to_parquet(target_p, index=False)
+        st_stat = target_p.stat()
+        os.utime(target_p, (st_stat.st_atime + 5.0, st_stat.st_mtime + 5.0))
+
+        r2 = c.get("/forecast?date=2026-11-01&hours=48")
+        assert r2.status_code == 200
+        val2 = r2.json()["points"][0]["value"]
+        assert not math.isclose(val1, val2, abs_tol=1e-3), (
+            f"Expected NWP partition mutation to invalidate feature cache, got {val1} vs {val2}"
+        )
 
 
 

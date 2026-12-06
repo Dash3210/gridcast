@@ -1,5 +1,5 @@
 {
   "archive_commit": "3617143",
-  "parquet_sha256": "87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51",
-  "model_artifact_sha256": "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
+  "parquet_sha256": "d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f",
+  "model_artifact_sha256": "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
 }

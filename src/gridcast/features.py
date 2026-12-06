@@ -49,6 +49,7 @@ ACTUAL_AVAILABILITY_LAG: Final[pd.Timedelta] = pd.Timedelta(hours=3)
 CURATED_DIR_DEFAULT: Final[Path] = Path("data/curated")
 WEATHER_DIR_DEFAULT: Final[Path] = Path("data/weather")
 MIX_DIR_DEFAULT: Final[Path] = Path("data/mix")
+NWP_DIR_DEFAULT: Final[Path] = Path("data/nwp")
 AUDIT_DIR_DEFAULT: Final[Path] = Path("data/audit")
 
 MIX_FUELS: Final[list[str]] = [
@@ -58,6 +59,32 @@ MIX_FUELS: Final[list[str]] = [
     "coal",
     "nuclear",
     "biomass",
+]
+
+FRESH_MIX_FUELS: Final[list[str]] = [
+    "wind",
+    "solar",
+    "gas",
+    "coal",
+    "nuclear",
+    "biomass",
+    "imports",
+    "hydro",
+]
+
+FRESH_MIX_DELTA_FUELS: Final[tuple[str, ...]] = ("wind", "gas", "imports")
+
+FRESH_MIX_FEATURE_COLUMNS: Final[list[str]] = [
+    *(f"mix_3h_{fuel}" for fuel in FRESH_MIX_FUELS),
+    *(f"mix_delta24h_{fuel}" for fuel in FRESH_MIX_DELTA_FUELS),
+]
+
+NWP_HUB_NAMES: Final[tuple[str, ...]] = ("scot", "northsea", "south")
+
+NWP_FEATURE_COLUMNS: Final[list[str]] = [
+    *(col for hub in NWP_HUB_NAMES for col in (f"nwp_wind100_{hub}", f"nwp_solar_{hub}")),
+    "nwp_gb_wind100_mean",
+    "nwp_gb_solar_mean",
 ]
 
 FEATURE_COLUMNS: Final[list[str]] = [
@@ -102,6 +129,12 @@ WEATHER_FEATURE_COLUMNS: Final[list[str]] = [
     "temperature_24h_min",
 ]
 
+V3_FEATURE_COLUMNS: Final[list[str]] = [
+    *(c for c in FEATURE_COLUMNS if not c.startswith("mix_share_")),
+    *FRESH_MIX_FEATURE_COLUMNS,
+    *NWP_FEATURE_COLUMNS,
+]
+
 MODEL_FEATURE_COLUMNS: Final[list[str]] = list(FEATURE_COLUMNS)
 
 ALLOWED_FRAME_COLUMNS: Final[set[str]] = {
@@ -111,6 +144,8 @@ ALLOWED_FRAME_COLUMNS: Final[set[str]] = {
     "y",
     *FEATURE_COLUMNS,
     *WEATHER_FEATURE_COLUMNS,
+    *FRESH_MIX_FEATURE_COLUMNS,
+    *NWP_FEATURE_COLUMNS,
 }
 
 __all__: list[str] = [
@@ -118,8 +153,13 @@ __all__: list[str] = [
     "ALLOWED_FRAME_COLUMNS",
     "DEFAULT_HORIZONS",
     "FEATURE_COLUMNS",
+    "FRESH_MIX_FEATURE_COLUMNS",
+    "FRESH_MIX_FUELS",
     "MIX_FUELS",
     "MODEL_FEATURE_COLUMNS",
+    "NWP_DIR_DEFAULT",
+    "NWP_FEATURE_COLUMNS",
+    "V3_FEATURE_COLUMNS",
     "WEATHER_FEATURE_COLUMNS",
     "build_example_frame",
     "default_issue_schedule",
@@ -427,7 +467,12 @@ def max_source_timestamp_allowed(
     if feature_name.startswith("mix_share_"):
         return issue_ts - pd.Timedelta(hours=48)
 
-    if feature_name in ("temperature", "temperature_24h_mean", "temperature_24h_min"):
+    if feature_name.startswith("mix_3h_") or feature_name.startswith("mix_delta24h_"):
+        return issue_ts - ACTUAL_AVAILABILITY_LAG
+
+    if feature_name in ("temperature", "temperature_24h_mean", "temperature_24h_min") or (
+        feature_name.startswith("nwp_")
+    ):
         lead_h = 24 if (target_ts - issue_ts) <= pd.Timedelta(hours=24) else 48
         return target_ts - pd.Timedelta(hours=lead_h)
 
@@ -458,6 +503,8 @@ def build_example_frame(
     trim_leading: bool | None = None,
     weather_series_by_horizon: dict[int, str] | None = None,
     actual_availability_lag: pd.Timedelta = ACTUAL_AVAILABILITY_LAG,
+    nwp_df: pd.DataFrame | None = None,
+    include_nwp: bool = False,
 ) -> pd.DataFrame:
     """Build the example frame keyed by (issue_time, horizon) without leakage.
 
@@ -718,6 +765,59 @@ def build_example_frame(
         for fuel in MIX_FUELS:
             result[f"mix_share_{fuel}"] = np.nan
 
+    # 10b. v3 fresh 3h generation mix + 24h deltas + 3-hub Wind/Solar NWP forecasts (ADR-036)
+    emit_nwp = include_nwp or (nwp_df is not None)
+    if emit_nwp:
+        mix_3h_ts = issue_dt_index - actual_availability_lag
+        mix_27h_ts = mix_3h_ts - pd.Timedelta(hours=24)
+        if mix_df is not None:
+            m_ts_fresh = pd.to_datetime(mix_df["period_start_utc"], utc=True)
+            for fuel in FRESH_MIX_FUELS:
+                c3 = f"mix_3h_{fuel}"
+                if fuel in mix_df.columns:
+                    s_fuel = pd.Series(mix_df[fuel].to_numpy(dtype=float), index=m_ts_fresh)
+                    s_fuel = s_fuel[~s_fuel.index.duplicated(keep="last")].sort_index()
+                    vals_3h = mix_3h_ts.map(s_fuel).to_numpy(dtype=float)
+                    result[c3] = np.repeat(vals_3h, n_horizons)
+                    if fuel in FRESH_MIX_DELTA_FUELS:
+                        vals_27h = mix_27h_ts.map(s_fuel).to_numpy(dtype=float)
+                        result[f"mix_delta24h_{fuel}"] = np.repeat(vals_3h - vals_27h, n_horizons)
+                else:
+                    result[c3] = np.nan
+                    if fuel in FRESH_MIX_DELTA_FUELS:
+                        result[f"mix_delta24h_{fuel}"] = np.nan
+        else:
+            for col in FRESH_MIX_FEATURE_COLUMNS:
+                result[col] = np.nan
+
+        if nwp_df is not None and not nwp_df.empty:
+            n_ts = pd.to_datetime(nwp_df["period_start_utc"], utc=True)
+            target_hours_nwp = target_times_rep.floor("h")
+            is_short_h = horizons_rep <= 48
+            for hub in NWP_HUB_NAMES:
+                for kind, prefix in (("wind100", "nwp_wind100"), ("solar", "nwp_solar")):
+                    c_d1 = f"{kind}_{hub}_d1"
+                    c_d2 = f"{kind}_{hub}_d2"
+                    if c_d1 in nwp_df.columns and c_d2 in nwp_df.columns:
+                        s_d1 = pd.Series(nwp_df[c_d1].to_numpy(dtype=float), index=n_ts)
+                        s_d1 = s_d1[~s_d1.index.duplicated(keep="last")].sort_index()
+                        s_d2 = pd.Series(nwp_df[c_d2].to_numpy(dtype=float), index=n_ts)
+                        s_d2 = s_d2[~s_d2.index.duplicated(keep="last")].sort_index()
+                        v_d1 = target_hours_nwp.map(s_d1).to_numpy(dtype=float)
+                        v_d2 = target_hours_nwp.map(s_d2).to_numpy(dtype=float)
+                        result[f"{prefix}_{hub}"] = np.where(is_short_h, v_d1, v_d2)
+                    else:
+                        result[f"{prefix}_{hub}"] = np.nan
+            result["nwp_gb_wind100_mean"] = (
+                result[[f"nwp_wind100_{h}" for h in NWP_HUB_NAMES]].mean(axis=1)
+            )
+            result["nwp_gb_solar_mean"] = (
+                result[[f"nwp_solar_{h}" for h in NWP_HUB_NAMES]].mean(axis=1)
+            )
+        else:
+            for col in NWP_FEATURE_COLUMNS:
+                result[col] = np.nan
+
     # 11. Auxiliary requirements validation
     if require_aux:
         if include_weather:
@@ -833,6 +933,10 @@ def build_example_frame(
     feature_cols_rest = [c for c in FEATURE_COLUMNS if c != "horizon"]
     if include_weather:
         for c in WEATHER_FEATURE_COLUMNS:
+            if c in result.columns and c not in feature_cols_rest:
+                feature_cols_rest.append(c)
+    if emit_nwp:
+        for c in FRESH_MIX_FEATURE_COLUMNS + NWP_FEATURE_COLUMNS:
             if c in result.columns and c not in feature_cols_rest:
                 feature_cols_rest.append(c)
     final_cols = ["issue_time", "horizon", "target_time", "y"] + feature_cols_rest

@@ -840,7 +840,7 @@ def test_scoreboard_separates_snapshot_and_archive_per_model_version(tmp_path: P
         forecasts_path=tmp_path / "missing_forecasts.parquet",
         eval_fixture_path=tmp_path / "missing_eval.parquet",
     )
-    assert "<code>lgbm-v2</code>: <strong>1</strong> pts" in html_out
+    assert f"<code>{LGBM_MODEL_VERSION}</code>: <strong>1</strong> pts" in html_out
     assert "Skill: +50.00%" in html_out
     assert "Skill: -100.00%" in html_out
     assert "12.50" not in html_out
@@ -874,3 +874,71 @@ def test_get_operator_forecast_at_issue_partitioned_fast_path(
     )
     assert res is None
     assert read_calls == 0
+
+
+def test_live_neso_fw48h_snapshot_populates_future_and_blocks_retrospective(
+    tmp_path: Path,
+) -> None:
+    """Live NESO fw48h snapshots record strictly forward periods (target >= issued_at) only."""
+    from gridcast.scoreboard import parse_live_neso_fw48h_payload
+
+    issue_ts = pd.Timestamp("2026-12-04 00:00:00+00:00")
+    issued_at = pd.Timestamp("2026-12-04 03:15:00+00:00")
+
+    payload = {
+        "data": [
+            # Retrospective periods (before issued_at 03:15Z) MUST be excluded
+            {
+                "from": "2026-12-04T00:30Z",
+                "to": "2026-12-04T01:00Z",
+                "intensity": {"forecast": 210},
+            },
+            {
+                "from": "2026-12-04T03:00Z",
+                "to": "2026-12-04T03:30Z",
+                "intensity": {"forecast": 215},
+            },
+            # Strictly forward periods (target_time >= issued_at) MUST be kept
+            {
+                "from": "2026-12-04T03:30Z",
+                "to": "2026-12-04T04:00Z",
+                "intensity": {"forecast": 220},
+            },
+            {
+                "from": "2026-12-05T12:00Z",
+                "to": "2026-12-05T12:30Z",
+                "intensity": {"forecast": 145},
+            },
+            # Null forecast safely ignored
+            {
+                "from": "2026-12-05T12:30Z",
+                "to": "2026-12-05T13:00Z",
+                "intensity": {"forecast": None},
+            },
+        ]
+    }
+    snap_map = parse_live_neso_fw48h_payload(payload, issued_at=issued_at)
+    assert pd.Timestamp("2026-12-04 00:30:00+00:00") not in snap_map
+    assert pd.Timestamp("2026-12-04 03:00:00+00:00") not in snap_map
+    assert snap_map[pd.Timestamp("2026-12-04 03:30:00+00:00")] == 220.0
+    assert snap_map[pd.Timestamp("2026-12-05 12:00:00+00:00")] == 145.0
+    assert pd.Timestamp("2026-12-05 12:30:00+00:00") not in snap_map
+
+    # Verify issue_forecast records those forward snapshots cleanly even when curated lacks them
+    curated_dir = tmp_path / "curated"
+    curated_dir.mkdir()
+    p_prev = _make_curated_partition(date(2026, 12, 3), default_actual=240)
+    p_prev.to_parquet(curated_dir / "date=2026-12-03.parquet", index=False)
+
+    df, new_count = issue_forecast(
+        issue_time=issue_ts,
+        curated_dir=curated_dir,
+        output_path=tmp_path / "forecasts.parquet",
+        live_neso_forecasts=snap_map,
+        issued_at=issued_at,
+    )
+    assert new_count == 96
+    row_fwd = df[df["target_time"] == pd.Timestamp("2026-12-04 03:30:00+00:00")].iloc[0]
+    row_retro = df[df["target_time"] == pd.Timestamp("2026-12-04 00:30:00+00:00")].iloc[0]
+    assert row_fwd["neso_forecast_at_issue"] == 220.0
+    assert pd.isna(row_retro["neso_forecast_at_issue"])

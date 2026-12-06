@@ -51,6 +51,7 @@ ingest:
 	"$(PY)" -m gridcast ingest --reconcile-recent
 	"$(PY)" -m gridcast ingest --weather --catch-up
 	"$(PY)" -m gridcast ingest --mix --catch-up
+	"$(PY)" -m gridcast ingest --nwp --catch-up
 
 features:
 	"$(PY)" -m gridcast.cli features

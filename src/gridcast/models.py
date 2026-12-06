@@ -276,7 +276,8 @@ def predict_lgbm(
     Returns:
         Array of predicted carbon intensity values.
     """
-    X_mat = select_model_inputs(X_test, feature_columns=feature_columns)
+    cols = list(booster.feature_name()) if feature_columns is None else feature_columns
+    X_mat = select_model_inputs(X_test, feature_columns=cols)
     preds: np.ndarray = np.asarray(booster.predict(X_mat), dtype=float)
     return preds
 
@@ -291,12 +292,12 @@ def model_artifact_hash(booster: lgb.Booster) -> str:
     return hashlib.sha256(model_str.encode("utf-8")).hexdigest()
 
 
-MODEL_VERSION: Final[str] = "lgbm-v2"
+MODEL_VERSION: Final[str] = "lgbm-v3"
 EXPECTED_MODEL_SHA256: Final[str] = (
-    "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
+    "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
 )
 EXPECTED_INTERVAL_SHA256: Final[str] = (
-    "ab94aa7135bc797e4c81993a65c96702088dc02d845d0c4262aaf133e46b8965"
+    "d19cc165336d13b01f3eedf7fdd94a6dd84da43b228d0938d9a3278c4f4e221b"
 )
 EXPECTED_LIGHTGBM_VERSION: Final[str] = "4.7.0"
 

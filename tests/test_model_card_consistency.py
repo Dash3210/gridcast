@@ -18,15 +18,15 @@ import pytest
 
 from gridcast.models import get_model_artifact_hash
 
-EVAL_PARQUET_PATH = Path("data/eval/frozen_split_v2.parquet")
-EVAL_SIDECAR_PATH = Path("data/eval/frozen_split_v2.json")
+EVAL_PARQUET_PATH = Path("data/eval/frozen_split_v3.parquet")
+EVAL_SIDECAR_PATH = Path("data/eval/frozen_split_v3.json")
 HASHES_FIXTURE_PATH = Path("tests/fixtures/frozen_split_metrics.json")
 MODEL_CARD_PATH = Path("MODEL_CARD.md")
 README_PATH = Path("README.md")
 DECISIONS_PATH = Path("docs/decisions.md")
 
 REQUIRED_WINDOW_TEXT = (
-    "frozen fixture v2, sha256 87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51, "
+    "frozen fixture v3, sha256 d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f, "
     "archive commit 3617143, window 2026-09-05 to 2026-11-01, 15 origins"
 )
 
@@ -228,8 +228,9 @@ def test_readme_scalars_match_fixture() -> None:
 
 
 def parse_decisions_scalars(decisions_text: str) -> list[dict[str, float]]:
-    """Extract quoted GATE_VALUE blocks from docs/decisions.md."""
+    """Extract active v3 quoted GATE_VALUE blocks from docs/decisions.md."""
     pattern = re.compile(
+        r"frozen fixture v3(?:(?!##).)*?"
         r"GATE_VALUE\s*=\s*`?([0-9]+\.[0-9]+)`?\s*gCO2/kWh"
         r"(?:(?!##).)*?"
         r"persistence\s*\(?`?([0-9]+\.[0-9]+)`?\s*(?:gCO2/kWh)?\)?"
@@ -279,7 +280,7 @@ def test_published_figures_exact_precision_in_three_files() -> None:
     pers_str = f"{expected['persistence']:.3f}"
     sn_str = f"{expected['seasonal_naive']:.3f}"
 
-    assert cand_str == "39.118"
+    assert cand_str == "22.198"
     assert oper_str == "11.666"
     assert pers_str == "53.741"
     assert sn_str == "51.495"
@@ -313,7 +314,7 @@ def test_published_figures_exact_precision_in_three_files() -> None:
 @pytest.mark.parametrize(
     "file_path,search_str,replacement_str",
     [
-        (README_PATH, "39.118", "39.999"),
+        (README_PATH, "22.198", "22.999"),
         (MODEL_CARD_PATH, "11.666", "11.999"),
         (DECISIONS_PATH, "53.741", "53.999"),
     ],
@@ -330,20 +331,20 @@ def test_published_figures_fail_on_tamper(
         if file_path == README_PATH:
             entries = parse_readme_scalars(tampered_text)
             for e in entries:
-                assert f"{e['model']:.3f}" == "39.118"
+                assert f"{e['model']:.3f}" == "22.198"
                 assert f"{e['operator']:.3f}" == "11.666"
                 assert f"{e['persistence']:.3f}" == "53.741"
                 assert f"{e['seasonal_naive']:.3f}" == "51.495"
         elif file_path == MODEL_CARD_PATH:
             scalars = parse_model_card_gate_scalars(tampered_text)
-            assert f"{scalars['model']:.3f}" == "39.118"
+            assert f"{scalars['model']:.3f}" == "22.198"
             assert f"{scalars['operator']:.3f}" == "11.666"
             assert f"{scalars['persistence']:.3f}" == "53.741"
             assert f"{scalars['seasonal_naive']:.3f}" == "51.495"
         elif file_path == DECISIONS_PATH:
             entries = parse_decisions_scalars(tampered_text)
             for e in entries:
-                assert f"{e['model']:.3f}" == "39.118"
+                assert f"{e['model']:.3f}" == "22.198"
                 assert f"{e['operator']:.3f}" == "11.666"
                 assert f"{e['persistence']:.3f}" == "53.741"
                 assert f"{e['seasonal_naive']:.3f}" == "51.495"
@@ -460,6 +461,22 @@ def _assert_line_valid_for_fixture_hash(line: str, location: str) -> None:
     Rule: Every published number is either the fixture value, or explicitly marked
     as superseded, with the commit it came from.
     """
+    if "d99c3c35" in line:
+        for score in re.findall(r"\b22\.\d{3}\b", line):
+            if score == "22.198":
+                continue
+            assert _is_superseded_with_commit(line, score), (
+                f"{location} pairs fixture hash d99c3c35 with unsourced score {score} "
+                f"not explicitly marked as superseded with its commit: {line}"
+            )
+        for gv in re.findall(r"GATE_VALUE\s*=\s*`?([0-9]+\.[0-9]+)`?", line):
+            if gv in ("22.198", "22.197535"):
+                continue
+            assert _is_superseded_with_commit(line, gv), (
+                f"{location} pairs fixture hash d99c3c35 with unsourced GATE_VALUE {gv} "
+                f"not explicitly marked as superseded with its commit: {line}"
+            )
+
     if "87d32223" in line:
         # Check any 39.xxx score on this line for v2 fixture
         for score in re.findall(r"\b39\.\d{3}\b", line):
@@ -552,7 +569,7 @@ def test_pinned_eval_fixture_sha256_matches_docs() -> None:
 
     assert len(PINNED_EVAL_FIXTURE_SHA256) == 64
     assert PINNED_EVAL_FIXTURE_SHA256 == (
-        "87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51"
+        "d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f"
     )
 
     model_card_text = MODEL_CARD_PATH.read_text(encoding="utf-8")
@@ -574,9 +591,9 @@ def test_model_artifact_hash_commands_and_object_id_documented() -> None:
     assert "git hash-object data/models/lgbm_model.txt" in card_text
     assert "python -c" in card_text and "read_text" in card_text and "sha256" in card_text
 
-    # Both hash values for v2
-    assert "fe838f87dac4cb5412f5118600353b5293d52cd4" in card_text
-    assert "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310" in card_text
+    # Both hash values for v3
+    assert "0f05dffe311e8afd9c6333758b9ce16cca33db38" in card_text
+    assert "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556" in card_text
 
     # Statement of which one GET /model returns
     assert "GET /model" in card_text

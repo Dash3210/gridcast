@@ -52,23 +52,23 @@ jobs:
             exit "$RC"
           fi
           echo "$EVAL_OUTPUT" | grep -F "GATE VERDICT: PASS"
-          echo "$EVAL_OUTPUT" | grep -F "87d322235bdc9de95c32a9622ca75b226ba9e30c3d1ce4e5126a93ac77e9eb51"
+          echo "$EVAL_OUTPUT" | grep -F "d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f"
 
       - name: Run gate on negative control (assert rejection)
         run: make gate-negative
 
-      # Serve-path check (platform-independent): verify pinned lgbm_model.txt & interval_v2.json
+      # Serve-path check (platform-independent): verify pinned lgbm_model.txt & interval_v3.json
       # hashes and bitwise deterministic predictions (zero delta across Windows/Linux).
       # Train-path eval-reproduce is manual/platform-scoped because Linux 15-fold retraining
-      # diverges structurally across 30/30 trees from the Windows-frozen fixture.
+      # diverges structurally from the Windows-frozen fixture.
       - name: Verify pinned serve artifact determinism and hashes (eval-serve)
         run: |
           SERVE_OUTPUT=$(make eval-serve)
           echo "$SERVE_OUTPUT"
           echo "$SERVE_OUTPUT" | grep -F "SERVE GATE VERDICT: PASS"
           echo "$SERVE_OUTPUT" | grep -F "0.00000000"
-          echo "$SERVE_OUTPUT" | grep -F "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
-          echo "$SERVE_OUTPUT" | grep -F "1688bc3f46e4a8e3ae0e4768bf3d800a2771e6b4c96f4039bc919469586c6acf"
+          echo "$SERVE_OUTPUT" | grep -F "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
+          echo "$SERVE_OUTPUT" | grep -F "1c4ba5a92ffa4a9cd27a31addb2374cd8b166f06bb16b2a979ca2b850cd16075"
 
       - name: Assert clean working tree (no writes under data/ or repository)
         run: git diff --exit-code
@@ -108,12 +108,13 @@ jobs:
           SERVE_OUTPUT=$(docker run --rm \
             -v "$PWD/data/curated:/app/data/curated:ro" \
             -v "$PWD/data/mix:/app/data/mix:ro" \
+            -v "$PWD/data/nwp:/app/data/nwp:ro" \
             gridcast:latest python -m gridcast.cli eval-serve)
           echo "$SERVE_OUTPUT"
           echo "$SERVE_OUTPUT" | grep -F "SERVE GATE VERDICT: PASS"
           echo "$SERVE_OUTPUT" | grep -F "0.00000000"
-          echo "$SERVE_OUTPUT" | grep -F "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
-          echo "$SERVE_OUTPUT" | grep -F "1688bc3f46e4a8e3ae0e4768bf3d800a2771e6b4c96f4039bc919469586c6acf"
+          echo "$SERVE_OUTPUT" | grep -F "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
+          echo "$SERVE_OUTPUT" | grep -F "1c4ba5a92ffa4a9cd27a31addb2374cd8b166f06bb16b2a979ca2b850cd16075"
 
       - name: Smoke test containerized API endpoints and /reload auth
         run: |
@@ -128,6 +129,7 @@ jobs:
             -e GRIDCAST_RELOAD_TOKEN="ci-reload-smoke-token" \
             -v "$PWD/data/curated:/app/data/curated:ro" \
             -v "$PWD/data/mix:/app/data/mix:ro" \
+            -v "$PWD/data/nwp:/app/data/nwp:ro" \
             -v "$PWD/data/scoreboard:/app/data/scoreboard:ro" \
             gridcast:latest
 
@@ -162,7 +164,7 @@ jobs:
               assert resp.status == 200, f"/health status={resp.status}"
               health = json.loads(resp.read().decode("utf-8"))
               assert health["status"] == "healthy", health
-              assert health["version"] == "lgbm-v2", health
+              assert health["version"] == "lgbm-v3", health
 
           with urllib.request.urlopen(f"{base}/ready", timeout=5) as resp:
               assert resp.status == 200, f"/ready status={resp.status}"
@@ -180,11 +182,11 @@ jobs:
           with urllib.request.urlopen(f"{base}/model", timeout=5) as resp:
               assert resp.status == 200, f"/model status={resp.status}"
               model = json.loads(resp.read().decode("utf-8"))
-              assert model["version"] == "lgbm-v2", model
-              assert model["feature_count"] == 26, model
+              assert model["version"] == "lgbm-v3", model
+              assert model["feature_count"] == 39, model
               assert (
                   model["content_sha256"]
-                  == "1cd13471d793735748f81d17fb195e34f6f784e8f642ac60a16f016280c45310"
+                  == "3ae480fee47ccfdbbb6798c338f113b494013e4cdcd6962d0a05e4176ee1d556"
               ), model
 
           with urllib.request.urlopen(f"{base}/metrics", timeout=5) as resp:
@@ -196,7 +198,7 @@ jobs:
               assert resp.status == 200, f"/forecast status={resp.status}"
               forecast = json.loads(resp.read().decode("utf-8"))
               assert forecast["hours"] == 48, forecast
-              assert forecast["model_version"] == "lgbm-v2", forecast
+              assert forecast["model_version"] == "lgbm-v3", forecast
               points = forecast["points"]
               assert len(points) == 96, f"expected 96 points, got {len(points)}"
               for pt in points:
@@ -219,7 +221,7 @@ jobs:
               assert resp.status == 200, f"authenticated /reload status={resp.status}"
               reloaded = json.loads(resp.read().decode("utf-8"))
               assert reloaded["status"] == "reloaded", reloaded
-              assert reloaded["model_version"] == "lgbm-v2", reloaded
+              assert reloaded["model_version"] == "lgbm-v3", reloaded
               assert reloaded["generation"] >= 2, reloaded
 
           print(
