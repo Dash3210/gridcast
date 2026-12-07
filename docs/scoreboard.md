@@ -6,33 +6,48 @@ scoreboard started 2026-11-02; consecutive days recorded: 30
 
 ### lgbm-v2
 
-- **Date range covered:** 2026-11-16 to 2026-12-06
-- **Scored points:** 1814
-- **Model MAE (macro mean, h=1..96):** 32.73
-- **Model MAE (row mean):** 32.70
-- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 0, none: 1814
+- **Date range covered:** 2026-11-16 to 2026-12-07
+- **Scored points:** 1893
+- **Model MAE (macro mean, h=1..96):** 33.56
+- **Model MAE (row mean):** 33.56
+- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 0, none: 1893
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 475 | 28.20 |
-| 12–24h | 456 | 29.54 |
-| 24–36h | 451 | 42.43 |
-| 36–48h | 432 | 30.83 |
+| 0–12h | 480 | 28.31 |
+| 12–24h | 480 | 30.21 |
+| 24–36h | 477 | 41.92 |
+| 36–48h | 456 | 33.85 |
+
+### lgbm-v3
+
+- **Date range covered:** 2026-12-07 to 2026-12-07
+- **Scored points:** 21
+- **Model MAE (macro mean, h=1..96):** 19.58
+- **Model MAE (row mean):** 19.58
+- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 0, none: 21
+
+| Horizon Bucket | Scored Points | Model MAE |
+|---|---|---|
+| 0–12h | 21 | 19.58 |
+| 12–24h | 0 | N/A |
+| 24–36h | 0 | N/A |
+| 36–48h | 0 | N/A |
 
 ### persistence-v0
 
-- **Date range covered:** 2026-11-02 to 2026-12-06
-- **Scored points:** 3158
-- **Model MAE (macro mean, h=1..96):** 36.19
-- **Model MAE (row mean):** 36.10
-- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 33, none: 3125
+- **Date range covered:** 2026-11-02 to 2026-12-07
+- **Scored points:** 3258
+- **Model MAE (macro mean, h=1..96):** 35.71
+- **Model MAE (row mean):** 35.62
+- **Operator vintage breakdown:** snapshot_at_issue: 0, archive_at_scoring: 33, none: 3225
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 811 | 28.79 |
-| 12–24h | 792 | 34.23 |
-| 24–36h | 787 | 41.29 |
-| 36–48h | 768 | 40.44 |
+| 0–12h | 837 | 28.22 |
+| 12–24h | 816 | 33.68 |
+| 24–36h | 813 | 40.63 |
+| 36–48h | 792 | 40.29 |
 
 ## Snapshot at Issue (Verified Vintage)
 
