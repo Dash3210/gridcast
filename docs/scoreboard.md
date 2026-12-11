@@ -21,69 +21,69 @@ scoreboard started 2026-11-02; consecutive days recorded: 30
 
 ### lgbm-v3
 
-- **Date range covered:** 2026-12-07 to 2026-12-10
-- **Scored points:** 304
-- **Model MAE (macro mean, h=1..96):** 22.12
-- **Model MAE (row mean):** 21.83
-- **Operator vintage breakdown:** snapshot_at_issue: 192, archive_at_scoring: 0, none: 112
+- **Date range covered:** 2026-12-07 to 2026-12-11
+- **Scored points:** 406
+- **Model MAE (macro mean, h=1..96):** 20.26
+- **Model MAE (row mean):** 20.38
+- **Operator vintage breakdown:** snapshot_at_issue: 257, archive_at_scoring: 0, none: 149
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 96 | 21.26 |
-| 12–24h | 80 | 16.13 |
-| 24–36h | 72 | 25.38 |
-| 36–48h | 56 | 26.37 |
+| 0–12h | 120 | 22.89 |
+| 12–24h | 107 | 14.64 |
+| 24–36h | 96 | 23.15 |
+| 36–48h | 83 | 20.97 |
 
 ### persistence-v0
 
-- **Date range covered:** 2026-11-02 to 2026-12-10
-- **Scored points:** 3568
-- **Model MAE (macro mean, h=1..96):** 36.94
-- **Model MAE (row mean):** 36.86
-- **Operator vintage breakdown:** snapshot_at_issue: 192, archive_at_scoring: 33, none: 3343
+- **Date range covered:** 2026-11-02 to 2026-12-11
+- **Scored points:** 3670
+- **Model MAE (macro mean, h=1..96):** 37.22
+- **Model MAE (row mean):** 37.14
+- **Operator vintage breakdown:** snapshot_at_issue: 257, archive_at_scoring: 33, none: 3380
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 912 | 29.57 |
-| 12–24h | 896 | 34.60 |
-| 24–36h | 888 | 42.10 |
-| 36–48h | 872 | 41.47 |
+| 0–12h | 936 | 30.03 |
+| 12–24h | 923 | 35.70 |
+| 24–36h | 912 | 41.96 |
+| 36–48h | 899 | 41.13 |
 
 ## Snapshot at Issue (Verified Vintage)
 
 ### lgbm-v3
 
-- **Date range covered:** 2026-12-07 to 2026-12-10
-- **Scored points:** 192
-- **Model MAE:** 21.88
-- **Operator MAE (at issue):** 23.88
-- **Skill vs Operator:** +8.36%
+- **Date range covered:** 2026-12-07 to 2026-12-11
+- **Scored points:** 257
+- **Model MAE:** 19.54
+- **Operator MAE (at issue):** 26.06
+- **Skill vs Operator:** +25.02%
 
 #### Horizon Performance
 
 | Horizon Bucket | Scored Points | Model MAE | Operator MAE | Skill vs Operator |
 |---|---|---|---|---|
 | 0–12h | 1 | 21.25 | 11.00 | -93.20% |
-| 12–24h | 65 | 14.52 | 15.60 | +6.95% |
-| 24–36h | 72 | 25.38 | 27.61 | +8.10% |
-| 36–48h | 54 | 26.09 | 29.09 | +10.31% |
+| 12–24h | 80 | 13.85 | 18.77 | +26.25% |
+| 24–36h | 96 | 23.15 | 26.96 | +14.13% |
+| 36–48h | 80 | 20.87 | 32.45 | +35.67% |
 
 ### persistence-v0
 
-- **Date range covered:** 2026-12-07 to 2026-12-10
-- **Scored points:** 192
-- **Model MAE:** 52.63
-- **Operator MAE (at issue):** 23.88
-- **Skill vs Operator:** -120.44%
+- **Date range covered:** 2026-12-07 to 2026-12-11
+- **Scored points:** 257
+- **Model MAE:** 49.68
+- **Operator MAE (at issue):** 26.06
+- **Skill vs Operator:** -90.64%
 
 #### Horizon Performance
 
 | Horizon Bucket | Scored Points | Model MAE | Operator MAE | Skill vs Operator |
 |---|---|---|---|---|
 | 0–12h | 1 | 38.00 | 11.00 | -245.45% |
-| 12–24h | 65 | 41.98 | 15.60 | -169.13% |
-| 24–36h | 72 | 58.60 | 27.61 | -112.22% |
-| 36–48h | 54 | 57.76 | 29.09 | -98.54% |
+| 12–24h | 80 | 47.04 | 18.77 | -150.53% |
+| 24–36h | 96 | 53.10 | 26.96 | -96.99% |
+| 36–48h | 80 | 48.35 | 32.45 | -49.00% |
 
 ## Archive at Scoring (Vintage Unverified)
 
