@@ -404,8 +404,16 @@ def check_startup_servability(
             and not intensity_df.empty
             and "period_start_utc" in intensity_df.columns
         ):
-            max_ts = pd.to_datetime(intensity_df["period_start_utc"], utc=True).max()
-            issue_time = issue_time_for_date(max_ts.tz_convert("Europe/London").date())
+            all_ts = pd.to_datetime(intensity_df["period_start_utc"], utc=True)
+            max_all_date = all_ts.max().tz_convert("Europe/London").date()
+            if "actual" in intensity_df.columns and intensity_df["actual"].notna().any():
+                max_actual_ts = all_ts[intensity_df["actual"].notna()].max()
+                servable_date = (
+                    (max_actual_ts + pd.Timedelta(hours=3)).tz_convert("Europe/London").date()
+                )
+                issue_time = issue_time_for_date(min(servable_date, max_all_date))
+            else:
+                issue_time = issue_time_for_date(max_all_date)
         elif (
             curated_dir is not None
             and Path(curated_dir).exists()
@@ -419,11 +427,29 @@ def check_startup_servability(
                 partitions = sorted(Path(curated_dir).glob("*.parquet"))
             latest_date_str = partitions[-1].name.split("=")[-1].replace(".parquet", "")
             try:
-                issue_time = issue_time_for_date(latest_date_str)
+                max_part_date = (
+                    issue_time_for_date(latest_date_str).tz_convert("Europe/London").date()
+                )
             except Exception:
-                df = pd.read_parquet(partitions[-1])
-                max_ts = pd.to_datetime(df["period_start_utc"], utc=True).max()
-                issue_time = issue_time_for_date(max_ts.tz_convert("Europe/London").date())
+                df_last = pd.read_parquet(partitions[-1])
+                max_ts = pd.to_datetime(df_last["period_start_utc"], utc=True).max()
+                max_part_date = max_ts.tz_convert("Europe/London").date()
+
+            resolved_date = max_part_date
+            for part in reversed(partitions[-7:]):
+                df_part = pd.read_parquet(part)
+                if "actual" in df_part.columns and df_part["actual"].notna().any():
+                    max_actual_ts = pd.to_datetime(
+                        df_part.loc[df_part["actual"].notna(), "period_start_utc"], utc=True
+                    ).max()
+                    servable_date = (
+                        (max_actual_ts + pd.Timedelta(hours=3))
+                        .tz_convert("Europe/London")
+                        .date()
+                    )
+                    resolved_date = min(servable_date, max_part_date)
+                    break
+            issue_time = issue_time_for_date(resolved_date)
         else:
             issue_time = issue_time_for_date(datetime.now(LONDON_TZ).date())
 

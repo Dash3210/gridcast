@@ -411,10 +411,18 @@ def test_metrics_endpoint_parses_prometheus_and_matches_scores_csv(
 
     oper_mask = scores_df["neso_abs_error"].notna() & (scores_df["neso_abs_error"] != "")
     oper_sub = scores_df.loc[oper_mask].dropna(subset=["neso_abs_error", "horizon"]).copy()
+    if "neso_source" in oper_sub.columns:
+        src = oper_sub["neso_source"].fillna("").astype(str)
+        snap = oper_sub.loc[src == "snapshot_at_issue"]
+        oper_sub = snap if not snap.empty else oper_sub.loc[src == "archive_at_scoring"]
+    if "issue_time" in oper_sub.columns:
+        oper_sub = oper_sub.assign(
+            _issue_utc=pd.to_datetime(oper_sub["issue_time"], utc=True, format="mixed")
+        ).drop_duplicates(subset=["_issue_utc", "horizon"])
     oper_sub["neso_abs_error"] = oper_sub["neso_abs_error"].astype(float)
     expected_oper_mae = float(oper_sub.groupby("horizon")["neso_abs_error"].mean().mean())
 
-    cand_mask = scores_df["model_version"] == "lgbm-v2"
+    cand_mask = scores_df["model_version"].isin(["lgbm-v3", "lgbm-v2"])
     has_candidate = cand_mask.any()
 
     # Find MAE metric family
@@ -442,8 +450,11 @@ def test_metrics_endpoint_parses_prometheus_and_matches_scores_csv(
     assert oper_sample.labels.get("status") == "partial", (
         f"Expected status='partial' for operator, got {oper_sample.labels}"
     )
-    assert oper_sample.labels.get("horizons") == "1-33", (
-        f"Expected horizons='1-33' for operator, got {oper_sample.labels}"
+    expected_oper_horizons = (
+        f"{int(oper_sub['horizon'].min())}-{int(oper_sub['horizon'].max())}"
+    )
+    assert oper_sample.labels.get("horizons") == expected_oper_horizons, (
+        f"Expected horizons='{expected_oper_horizons}' for operator, got {oper_sample.labels}"
     )
     assert math.isclose(oper_sample.value, expected_oper_mae, rel_tol=1e-3), (
         f"Operator MAE metric {oper_sample.value} != CSV {expected_oper_mae}"
@@ -679,8 +690,12 @@ def test_source_gap_null_feature_refused_with_named_structured_error(
     sabotaged_curated = tmp_path / "sabotaged_curated"
     sabotaged_curated.mkdir()
 
-    # Read authentic partition but inject nulls into recent actuals
-    real_p = sorted(Path(CURATED_DIR_DEFAULT).glob("date=*.parquet"))[-1]
+    # Read latest authentic partition containing non-null actuals, then inject nulls
+    all_parts = sorted(Path(CURATED_DIR_DEFAULT).glob("date=*.parquet"))
+    real_p = next(
+        (p for p in reversed(all_parts) if pd.read_parquet(p)["actual"].notna().any()),
+        all_parts[-1],
+    )
     df = pd.read_parquet(real_p).copy()
 
     # Precondition assertion (brief section 5): assert injection took effect

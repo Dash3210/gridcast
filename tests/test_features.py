@@ -1276,7 +1276,8 @@ def naive_feature_oracle(
         ]
         source_ts_str = f"{t_start} to {t_end}"
         if "mean" in feature_name:
-            return float(window_rows.mean()), source_ts_str
+            val = window_rows.mean()
+            return (float(val) if pd.notna(val) else float("nan")), source_ts_str
         if "std" in feature_name:
             val = window_rows.std()
             return (float(val) if pd.notna(val) else float("nan")), source_ts_str
