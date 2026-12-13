@@ -942,3 +942,53 @@ def test_live_neso_fw48h_snapshot_populates_future_and_blocks_retrospective(
     row_retro = df[df["target_time"] == pd.Timestamp("2026-12-04 00:30:00+00:00")].iloc[0]
     assert row_fwd["neso_forecast_at_issue"] == 220.0
     assert pd.isna(row_retro["neso_forecast_at_issue"])
+
+
+def test_cli_forecast_skip_on_upstream_outage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--skip-on-upstream-outage exits 0 without fabricating rows when cutoff actual is null."""
+    curated_dir = tmp_path / "curated"
+    curated_dir.mkdir()
+    # Cutoff for 2026-12-13 00:00 UTC is 2026-12-12 21:00 UTC -> set actual=None
+    p_outage = _make_curated_partition(
+        date(2026, 12, 12),
+        actual_by_hour={21: None},
+        default_actual=150,
+    )
+    p_outage.to_parquet(curated_dir / "date=2026-12-12.parquet", index=False)
+    out_path = tmp_path / "forecasts.parquet"
+
+    # Default strict mode still fails loudly with exit code 1
+    rc_strict = cli.main(
+        [
+            "forecast",
+            "--date",
+            "2026-12-13",
+            "--curated-dir",
+            str(curated_dir),
+            "--output",
+            str(out_path),
+        ]
+    )
+    assert rc_strict == 1
+    assert not out_path.exists()
+    assert "gridcast forecast error:" in capsys.readouterr().err
+
+    # Graceful outage mode exits 0 with warning and writes no fabricated rows
+    rc_skip = cli.main(
+        [
+            "forecast",
+            "--date",
+            "2026-12-13",
+            "--curated-dir",
+            str(curated_dir),
+            "--output",
+            str(out_path),
+            "--skip-on-upstream-outage",
+        ]
+    )
+    assert rc_skip == 0
+    assert not out_path.exists()
+    assert "skipping forecast issuance due to upstream outage" in capsys.readouterr().err
+

@@ -45,8 +45,9 @@ jobs:
       - name: Issue daily forecasts (persistence-v0 and lgbm-v3)
         # The issue date is derived inside gridcast from the archive and the Europe/London
         # calendar, never from the run timestamp, so a delayed or re-run job cannot stamp a
-        # forecast for the wrong day.
-        run: gridcast forecast
+        # forecast for the wrong day. If NESO's upstream actuals feed has an outage at the
+        # cutoff, skip issuing today's forecast cleanly rather than aborting ingest/scoring.
+        run: gridcast forecast --skip-on-upstream-outage
 
       - name: Score settled forecasts and update the scoreboard
         run: gridcast score

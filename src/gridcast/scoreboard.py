@@ -73,6 +73,10 @@ class ScoreSummary:
     total_points: int
 
 
+class UpstreamActualUnavailableError(ValueError):
+    """Raised when the upstream NESO actual at the availability cutoff is missing or null."""
+
+
 def get_actual_at_timestamp(curated_dir: Path, target_ts: pd.Timestamp) -> float:
     """Lookup the settled actual carbon intensity at target_ts in curated archive."""
     if not curated_dir.exists():
@@ -94,7 +98,7 @@ def get_actual_at_timestamp(curated_dir: Path, target_ts: pd.Timestamp) -> float
                     f"Actual observation at availability cutoff {ts_utc} "
                     f"is null in {target_partition.name}."
                 )
-                raise ValueError(msg)
+                raise UpstreamActualUnavailableError(msg)
 
     # Fallback to search all parquets in curated_dir (for custom fixtures or single files)
     for p in sorted(curated_dir.glob("*.parquet")):
@@ -111,9 +115,9 @@ def get_actual_at_timestamp(curated_dir: Path, target_ts: pd.Timestamp) -> float
                     f"Actual observation at availability cutoff {ts_utc} "
                     f"is null in {p.name}."
                 )
-                raise ValueError(msg)
+                raise UpstreamActualUnavailableError(msg)
 
-    raise ValueError(
+    raise UpstreamActualUnavailableError(
         f"Actual observation at availability cutoff {ts_utc} was not found in curated archive."
     )
 
@@ -1962,6 +1966,7 @@ def run_forecast_cli(
     model_path: Path | None = None,
     interval_path: Path | None = None,
     fetch_live_neso: bool = True,
+    skip_on_upstream_outage: bool = False,
 ) -> int:
     """CLI handler for gridcast forecast (issues persistence-v0 and LightGBM candidate)."""
     live_neso_map: dict[pd.Timestamp, float] | None = None
@@ -1989,6 +1994,16 @@ def run_forecast_cli(
         print(f"  Last target:  {last_target}")
         print(f"  New points written: {new_count}")
         print(f"  Store: {output_path}")
+    except UpstreamActualUnavailableError as exc:
+        if skip_on_upstream_outage:
+            print(
+                "gridcast forecast warning: skipping forecast issuance due to "
+                f"upstream outage: {exc}",
+                file=sys.stderr,
+            )
+            return 0
+        print(f"gridcast forecast error: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:
         print(f"gridcast forecast error: {exc}", file=sys.stderr)
         return 1

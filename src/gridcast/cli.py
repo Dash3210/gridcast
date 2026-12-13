@@ -150,6 +150,15 @@ def build_parser() -> argparse.ArgumentParser:
         default="data/scoreboard/forecasts.parquet",
         help="Path to forecasts parquet store.",
     )
+    forecast_parser.add_argument(
+        "--skip-on-upstream-outage",
+        action="store_true",
+        default=False,
+        help=(
+            "Exit 0 with a warning instead of failing if NESO actuals at the cutoff "
+            "are missing/null."
+        ),
+    )
 
     score_parser = subparsers.add_parser(
         "score",
@@ -1131,6 +1140,7 @@ def main(argv: list[str] | None = None) -> int:
             issue_time_str=args.issue_time,
             curated_dir=Path(args.curated_dir),
             output_path=Path(args.output),
+            skip_on_upstream_outage=args.skip_on_upstream_outage,
         )
 
     if args.subcommand == "score":
