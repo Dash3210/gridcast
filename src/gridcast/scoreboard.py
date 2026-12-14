@@ -2021,6 +2021,8 @@ def run_forecast_cli(
         return 0
 
     try:
+        from gridcast.serve import FeatureSourceGapError
+
         lgbm_df, lgbm_new_count = issue_lgbm_forecast(
             issue_time=issue_time_str,
             date_val=date_str,
@@ -2041,6 +2043,16 @@ def run_forecast_cli(
         print(f"  Last target:  {lgbm_df['target_time'].max()}")
         print(f"  New points written: {lgbm_new_count}")
         print(f"  Store: {output_path}")
+    except FeatureSourceGapError as exc:
+        if skip_on_upstream_outage:
+            print(
+                f"gridcast forecast warning ({LGBM_MODEL_VERSION}): skipping forecast "
+                f"issuance due to upstream source gap: {exc}",
+                file=sys.stderr,
+            )
+            return 0
+        print(f"gridcast forecast error ({LGBM_MODEL_VERSION}): {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:
         print(f"gridcast forecast error ({LGBM_MODEL_VERSION}): {exc}", file=sys.stderr)
         return 1

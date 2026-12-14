@@ -398,6 +398,7 @@ def check_startup_servability(
 
     Refuses to start and raises FeatureSourceGapError naming any missing feature if unobtainable.
     """
+    auto_selected = issue_time is None
     if issue_time is None:
         if (
             intensity_df is not None
@@ -453,19 +454,44 @@ def check_startup_servability(
         else:
             issue_time = issue_time_for_date(datetime.now(LONDON_TZ).date())
 
-    return resolve_features_for_issue(
-        issue_time=issue_time,
-        booster=booster,
-        model_path=model_path,
-        curated_dir=curated_dir,
-        weather_dir=weather_dir,
-        mix_dir=mix_dir,
-        intensity_df=intensity_df,
-        weather_df=weather_df,
-        mix_df=mix_df,
-        nwp_dir=nwp_dir,
-        nwp_df=nwp_df,
-    )
+    try:
+        return resolve_features_for_issue(
+            issue_time=issue_time,
+            booster=booster,
+            model_path=model_path,
+            curated_dir=curated_dir,
+            weather_dir=weather_dir,
+            mix_dir=mix_dir,
+            intensity_df=intensity_df,
+            weather_df=weather_df,
+            mix_df=mix_df,
+            nwp_dir=nwp_dir,
+            nwp_df=nwp_df,
+        )
+    except FeatureSourceGapError:
+        if not auto_selected or not isinstance(issue_time, pd.Timestamp):
+            raise
+        # Walk back up to 14 days when recent lag features hit an upstream NESO outage
+        anchor_date = issue_time.tz_convert("Europe/London").date()
+        for days_back in range(1, 15):
+            fallback_ts = issue_time_for_date(anchor_date - timedelta(days=days_back))
+            try:
+                return resolve_features_for_issue(
+                    issue_time=fallback_ts,
+                    booster=booster,
+                    model_path=model_path,
+                    curated_dir=curated_dir,
+                    weather_dir=weather_dir,
+                    mix_dir=mix_dir,
+                    intensity_df=intensity_df,
+                    weather_df=weather_df,
+                    mix_df=mix_df,
+                    nwp_dir=nwp_dir,
+                    nwp_df=nwp_df,
+                )
+            except FeatureSourceGapError:
+                continue
+        raise
 
 
 def get_data_freshness_at(curated_dir: Path | str = CURATED_DIR_DEFAULT) -> datetime:

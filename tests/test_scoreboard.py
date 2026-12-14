@@ -992,3 +992,54 @@ def test_cli_forecast_skip_on_upstream_outage(
     assert not out_path.exists()
     assert "skipping forecast issuance due to upstream outage" in capsys.readouterr().err
 
+
+def test_run_forecast_cli_skips_lgbm_on_upstream_feature_gap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When persistence succeeds but lgbm hits FeatureSourceGapError, skip mode exits 0."""
+    from gridcast.serve import FeatureSourceGapError
+
+    curated_dir = tmp_path / "curated"
+    curated_dir.mkdir()
+    _make_curated_partition(date(2026, 12, 13), default_actual=130).to_parquet(
+        curated_dir / "date=2026-12-13.parquet", index=False
+    )
+    model_path, interval_path = _write_tiny_lgbm_artifacts(tmp_path)
+    out_path = tmp_path / "forecasts.parquet"
+
+    def _raise_gap(**_kwargs: object) -> tuple[pd.DataFrame, int]:
+        raise FeatureSourceGapError(
+            "model feature 'actual_lag_24h' contains 96 null value(s) due to upstream source gap"
+        )
+
+    monkeypatch.setattr("gridcast.scoreboard.issue_lgbm_forecast", _raise_gap)
+
+    # Strict mode fails with rc=1
+    rc_strict = run_forecast_cli(
+        date_str="2026-12-14",
+        curated_dir=curated_dir,
+        output_path=out_path,
+        model_path=model_path,
+        interval_path=interval_path,
+        fetch_live_neso=False,
+        skip_on_upstream_outage=False,
+    )
+    assert rc_strict == 1
+    assert f"gridcast forecast error ({LGBM_MODEL_VERSION}):" in capsys.readouterr().err
+
+    # Outage-skip mode warns and exits 0 cleanly without fabricating lgbm rows
+    rc_skip = run_forecast_cli(
+        date_str="2026-12-14",
+        curated_dir=curated_dir,
+        output_path=out_path,
+        model_path=model_path,
+        interval_path=interval_path,
+        fetch_live_neso=False,
+        skip_on_upstream_outage=True,
+    )
+    assert rc_skip == 0
+    assert "skipping forecast issuance due to upstream source gap" in capsys.readouterr().err
+    saved = pd.read_parquet(out_path)
+    assert set(saved["model_version"]) == {MODEL_VERSION}
+
+
