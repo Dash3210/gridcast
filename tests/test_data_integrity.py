@@ -759,9 +759,15 @@ def test_nwp_dataset_integrity() -> None:
     files = sorted(NWP_DIR_DEFAULT.glob("date=*.parquet"))
     assert len(files) >= 700, f"Expected full historical NWP store, found {len(files)} partitions"
 
-    today_london = datetime.now(LONDON_TZ).date()
+    curated_files = sorted(Path("data/curated").glob("date=*.parquet"))
+    assert curated_files, "Expected curated archive partitions to anchor NWP historical cutoff"
+    latest_curated = date.fromisoformat(curated_files[-1].stem.split("=")[1])
+    # Nightly ingest writes previous_runs for days strictly before latest_curated and
+    # live_forecast for [latest_curated, latest_curated + 2]; anchor to latest_curated so
+    # offline CI is deterministic regardless of wall-clock time before the next nightly run.
+    historical_cutoff = min(datetime.now(LONDON_TZ).date(), latest_curated)
     day = date(2024, 11, 1)
-    while day < today_london:
+    while day < historical_cutoff:
         p = NWP_DIR_DEFAULT / f"date={day.isoformat()}.parquet"
         assert p.exists(), f"Missing historical NWP partition for {day}: {p}"
         df = pd.read_parquet(p)
