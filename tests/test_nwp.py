@@ -252,3 +252,184 @@ def test_ingest_nwp_range_mocked_historical_and_live(
     empty_dir.mkdir()
     with pytest.raises(FileNotFoundError):
         load_nwp_store(empty_dir)
+
+
+def test_nwp_fetch_retries_on_timeout_429_and_5xx(monkeypatch: Any) -> None:
+    """NWP HTTP fetch retries transient ReadTimeout, 429 (with Retry-After), and 503."""
+    import requests
+
+    from gridcast.nwp import _fetch_json_with_retry
+
+    class _Resp:
+        def __init__(
+            self,
+            status_code: int,
+            payload: Any = None,
+            headers: dict[str, str] | None = None,
+        ) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = headers or {}
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}")
+
+        def json(self) -> Any:
+            return self._payload
+
+    outcomes: list[Any] = [
+        requests.exceptions.ReadTimeout("read timed out"),
+        _Resp(429, headers={"Retry-After": "3"}),
+        _Resp(503),
+        _Resp(200, payload=[{"hourly": {"time": []}}] * 3),
+    ]
+    calls = 0
+    sleeps: list[float] = []
+
+    def _fake_get(url: str, **kwargs: Any) -> Any:
+        nonlocal calls
+        outcome = outcomes[calls]
+        calls += 1
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("gridcast.nwp.requests.get", _fake_get)
+    result = _fetch_json_with_retry(
+        "https://previous-runs-api.open-meteo.com/v1/forecast",
+        params={"timezone": "UTC"},
+        max_attempts=5,
+        base_backoff=2.0,
+        backoff_cap=30.0,
+        sleep_fn=sleeps.append,
+        jitter_fn=lambda _: 0.0,
+    )
+    assert calls == 4
+    assert len(result) == 3
+    assert sleeps == [2.0, 3.0, 8.0]
+
+
+def test_nwp_fetch_does_not_retry_400_and_exhausts_timeout(monkeypatch: Any) -> None:
+    """Non-retryable 400 fails immediately; persistent ReadTimeout raises after max_attempts."""
+    import pytest
+    import requests
+
+    from gridcast.nwp import _fetch_json_with_retry
+
+    class _BadResp:
+        status_code = 400
+        headers: dict[str, str] = {}
+
+        def raise_for_status(self) -> None:
+            raise requests.HTTPError("400 Bad Request")
+
+    sleeps: list[float] = []
+    calls = 0
+
+    def _fake_400(url: str, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return _BadResp()
+
+    monkeypatch.setattr("gridcast.nwp.requests.get", _fake_400)
+    with pytest.raises(requests.HTTPError):
+        _fetch_json_with_retry(
+            "https://previous-runs-api.open-meteo.com/v1/forecast",
+            params={},
+            max_attempts=4,
+            sleep_fn=sleeps.append,
+            jitter_fn=lambda _: 0.0,
+        )
+    assert calls == 1
+    assert sleeps == []
+
+    timeout_calls = 0
+
+    def _fake_timeout(url: str, **kwargs: Any) -> Any:
+        nonlocal timeout_calls
+        timeout_calls += 1
+        raise requests.exceptions.ReadTimeout("still timing out")
+
+    monkeypatch.setattr("gridcast.nwp.requests.get", _fake_timeout)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        _fetch_json_with_retry(
+            "https://previous-runs-api.open-meteo.com/v1/forecast",
+            params={},
+            max_attempts=3,
+            base_backoff=1.0,
+            sleep_fn=sleeps.append,
+            jitter_fn=lambda _: 0.0,
+        )
+    assert timeout_calls == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_nwp_batched_multi_hub_list_payload(monkeypatch: Any) -> None:
+    """Batched 3-hub request issues 1 HTTP call and maps each hub's series accurately."""
+    import pytest
+
+    from gridcast.nwp import _fetch_previous_runs_chunk, _normalise_multi_hub_payload
+
+    class _ListResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def __init__(self, payload: list[dict[str, Any]]) -> None:
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> list[dict[str, Any]]:
+            return self._payload
+
+    seen_params: list[dict[str, Any]] = []
+
+    def _fake_get(url: str, params: dict[str, Any], **kwargs: Any) -> _ListResp:
+        seen_params.append(params)
+        ts = ["2026-12-15T00:00", "2026-12-15T01:00"]
+        return _ListResp(
+            [
+                {
+                    "hourly": {
+                        "time": ts,
+                        "wind_speed_100m_previous_day1": [10.0, 11.0],
+                        "wind_speed_100m_previous_day2": [9.0, 10.0],
+                        "shortwave_radiation_previous_day1": [1.0, 2.0],
+                        "shortwave_radiation_previous_day2": [0.5, 1.5],
+                    }
+                },
+                {
+                    "hourly": {
+                        "time": ts,
+                        "wind_speed_100m_previous_day1": [20.0, 21.0],
+                        "wind_speed_100m_previous_day2": [19.0, 20.0],
+                        "shortwave_radiation_previous_day1": [3.0, 4.0],
+                        "shortwave_radiation_previous_day2": [2.5, 3.5],
+                    }
+                },
+                {
+                    "hourly": {
+                        "time": ts,
+                        "wind_speed_100m_previous_day1": [30.0, 31.0],
+                        "wind_speed_100m_previous_day2": [29.0, 30.0],
+                        "shortwave_radiation_previous_day1": [5.0, 6.0],
+                        "shortwave_radiation_previous_day2": [4.5, 5.5],
+                    }
+                },
+            ]
+        )
+
+    monkeypatch.setattr("gridcast.nwp.requests.get", _fake_get)
+    df = _fetch_previous_runs_chunk(date(2026, 12, 15), date(2026, 12, 15))
+    assert len(seen_params) == 1
+    assert seen_params[0]["latitude"] == "57.15,53.75,51.2"
+    assert seen_params[0]["longitude"] == "-2.1,0.1,-1.1"
+    assert list(df["wind100_scot_d1"]) == [10.0, 11.0]
+    assert list(df["wind100_northsea_d1"]) == [20.0, 21.0]
+    assert list(df["wind100_south_d1"]) == [30.0, 31.0]
+    assert list(df["solar_south_d2"]) == [4.5, 5.5]
+
+    with pytest.raises(ValueError, match="Expected 3 hub payloads"):
+        _normalise_multi_hub_payload([{"hourly": {}}], is_live=False)

@@ -15,6 +15,10 @@ serving and containerised deployments stay 100% offline-deterministic.
 
 from __future__ import annotations
 
+import logging
+import random
+import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final
@@ -23,12 +27,18 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
+logger = logging.getLogger(__name__)
+
 LONDON_TZ: Final[ZoneInfo] = ZoneInfo("Europe/London")
 NWP_DIR_DEFAULT: Final[Path] = Path("data/nwp")
 
 PREVIOUS_RUNS_URL: Final[str] = "https://previous-runs-api.open-meteo.com/v1/forecast"
 LIVE_FORECAST_URL: Final[str] = "https://api.open-meteo.com/v1/forecast"
 DEFAULT_USER_AGENT: Final[str] = "gridcast/0.1.0 (+https://github.com/Dash3210/gridcast)"
+DEFAULT_TIMEOUT: Final[float] = 45.0
+DEFAULT_MAX_ATTEMPTS: Final[int] = 5
+DEFAULT_BASE_BACKOFF: Final[float] = 2.0
+DEFAULT_BACKOFF_CAP: Final[float] = 30.0
 
 NWP_HUBS: Final[tuple[tuple[str, float, float], ...]] = (
     ("scot", 57.15, -2.10),
@@ -101,38 +111,149 @@ def _normalise_hub_hourly(
     )
 
 
-def _fetch_previous_runs_chunk(
-    start_date: date,
-    end_date: date,
-    timeout: float = 30.0,
-) -> pd.DataFrame:
-    """Fetch previous_day1/day2 wind_speed_100m + shortwave_radiation for all 3 hubs."""
-    merged: pd.DataFrame | None = None
-    for hub, lat, lon in NWP_HUBS:
-        params: dict[str, str | int | float] = {
-            "latitude": lat,
-            "longitude": lon,
-            "start_date": start_date.isoformat(),
-            "end_date": end_date.isoformat(),
-            "hourly": (
-                "wind_speed_100m_previous_day1,wind_speed_100m_previous_day2,"
-                "shortwave_radiation_previous_day1,shortwave_radiation_previous_day2"
-            ),
-            "timezone": "UTC",
-        }
-        resp = requests.get(
-            PREVIOUS_RUNS_URL,
-            params=params,
-            headers={"User-Agent": DEFAULT_USER_AGENT},
-            timeout=timeout,
-        )
+def _compute_retry_delay(
+    attempt: int,
+    *,
+    base_backoff: float,
+    backoff_cap: float,
+    jitter_fn: Callable[[float], float] | None,
+    retry_after: str | None = None,
+) -> float:
+    """Compute bounded exponential backoff delay, honoring numeric Retry-After headers."""
+    if retry_after is not None:
+        try:
+            parsed = float(retry_after)
+            if parsed > 0:
+                return min(parsed, backoff_cap)
+        except ValueError:
+            pass
+    delay = min(base_backoff * (2.0 ** (attempt - 1)), backoff_cap)
+    jitter = jitter_fn(delay) if jitter_fn is not None else random.uniform(0.0, 0.5)
+    return float(delay + jitter)
+
+
+def _fetch_json_with_retry(
+    url: str,
+    params: dict[str, str | int | float],
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    base_backoff: float = DEFAULT_BASE_BACKOFF,
+    backoff_cap: float = DEFAULT_BACKOFF_CAP,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    jitter_fn: Callable[[float], float] | None = None,
+) -> Any:
+    """GET JSON from Open-Meteo with bounded retries on timeouts, 429, 5xx, and JSON errors."""
+    headers = {"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"}
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            if attempt == max_attempts:
+                raise
+            delay = _compute_retry_delay(
+                attempt, base_backoff=base_backoff, backoff_cap=backoff_cap, jitter_fn=jitter_fn
+            )
+            logger.warning(
+                "NWP request to %s failed (%s) on attempt %d/%d; retrying in %.2fs",
+                url,
+                exc,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            sleep_fn(delay)
+            continue
+
+        status = getattr(resp, "status_code", 200)
+        if status == 429 or 500 <= status <= 599:
+            if attempt == max_attempts:
+                resp.raise_for_status()
+            resp_headers = getattr(resp, "headers", None) or {}
+            delay = _compute_retry_delay(
+                attempt,
+                base_backoff=base_backoff,
+                backoff_cap=backoff_cap,
+                jitter_fn=jitter_fn,
+                retry_after=resp_headers.get("Retry-After"),
+            )
+            logger.warning(
+                "NWP request to %s returned HTTP %d on attempt %d/%d; retrying in %.2fs",
+                url,
+                status,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            sleep_fn(delay)
+            continue
+
         resp.raise_for_status()
-        hub_df = _normalise_hub_hourly(resp.json(), hub, is_live=False)
+        try:
+            return resp.json()
+        except (ValueError, requests.exceptions.JSONDecodeError) as exc:
+            if attempt == max_attempts:
+                raise
+            delay = _compute_retry_delay(
+                attempt, base_backoff=base_backoff, backoff_cap=backoff_cap, jitter_fn=jitter_fn
+            )
+            logger.warning(
+                "NWP response from %s had invalid JSON (%s) on attempt %d/%d; retrying in %.2fs",
+                url,
+                exc,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            sleep_fn(delay)
+
+    raise RuntimeError(f"Failed to fetch {url} after {max_attempts} attempts.")
+
+
+def _normalise_multi_hub_payload(payload: Any, *, is_live: bool) -> pd.DataFrame | None:
+    """Normalise a batched Open-Meteo multi-location JSON response into one merged DataFrame."""
+    if isinstance(payload, list):
+        if len(payload) != len(NWP_HUBS):
+            raise ValueError(
+                f"Expected {len(NWP_HUBS)} hub payloads from Open-Meteo, got {len(payload)}"
+            )
+        hub_payloads = payload
+    elif isinstance(payload, dict):
+        # Single-dict fallback for legacy single-location mocks
+        hub_payloads = [payload] * len(NWP_HUBS)
+    else:
+        return None
+
+    merged: pd.DataFrame | None = None
+    for (hub, _, _), hub_payload in zip(NWP_HUBS, hub_payloads, strict=True):
+        hub_df = _normalise_hub_hourly(hub_payload, hub, is_live=is_live)
         merged = (
             hub_df
             if merged is None
             else merged.merge(hub_df, on="period_start_utc", how="outer")
         )
+    return merged
+
+
+def _fetch_previous_runs_chunk(
+    start_date: date,
+    end_date: date,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> pd.DataFrame:
+    """Fetch previous_day1/day2 wind_speed_100m + shortwave_radiation for all 3 hubs."""
+    params: dict[str, str | int | float] = {
+        "latitude": ",".join(str(lat) for _, lat, _ in NWP_HUBS),
+        "longitude": ",".join(str(lon) for _, _, lon in NWP_HUBS),
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "hourly": (
+            "wind_speed_100m_previous_day1,wind_speed_100m_previous_day2,"
+            "shortwave_radiation_previous_day1,shortwave_radiation_previous_day2"
+        ),
+        "timezone": "UTC",
+    }
+    payload = _fetch_json_with_retry(PREVIOUS_RUNS_URL, params=params, timeout=timeout)
+    merged = _normalise_multi_hub_payload(payload, is_live=False)
 
     if merged is None or merged.empty:
         return pd.DataFrame(columns=NWP_SCHEMA_COLUMNS)
@@ -146,33 +267,20 @@ def _fetch_previous_runs_chunk(
 
 def _fetch_live_forecast_horizon(
     forecast_days: int = 4,
-    timeout: float = 30.0,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> pd.DataFrame:
     """Fetch current live NWP forecast for today through today + forecast_days."""
     issued_at = pd.Timestamp.now(timezone.utc)
-    merged: pd.DataFrame | None = None
-    for hub, lat, lon in NWP_HUBS:
-        params: dict[str, str | int | float] = {
-            "latitude": lat,
-            "longitude": lon,
-            "forecast_days": forecast_days,
-            "past_days": 1,
-            "hourly": "wind_speed_100m,shortwave_radiation",
-            "timezone": "UTC",
-        }
-        resp = requests.get(
-            LIVE_FORECAST_URL,
-            params=params,
-            headers={"User-Agent": DEFAULT_USER_AGENT},
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        hub_df = _normalise_hub_hourly(resp.json(), hub, is_live=True)
-        merged = (
-            hub_df
-            if merged is None
-            else merged.merge(hub_df, on="period_start_utc", how="outer")
-        )
+    params: dict[str, str | int | float] = {
+        "latitude": ",".join(str(lat) for _, lat, _ in NWP_HUBS),
+        "longitude": ",".join(str(lon) for _, _, lon in NWP_HUBS),
+        "forecast_days": forecast_days,
+        "past_days": 1,
+        "hourly": "wind_speed_100m,shortwave_radiation",
+        "timezone": "UTC",
+    }
+    payload = _fetch_json_with_retry(LIVE_FORECAST_URL, params=params, timeout=timeout)
+    merged = _normalise_multi_hub_payload(payload, is_live=True)
 
     if merged is None or merged.empty:
         return pd.DataFrame(columns=NWP_SCHEMA_COLUMNS)
