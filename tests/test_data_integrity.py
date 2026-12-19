@@ -317,7 +317,13 @@ def verify_curated_dataset_integrity(
 
 
 def test_committed_dataset_integrity() -> None:
-    verify_curated_dataset_integrity(Path("data/curated"))
+    curated_dir = Path("data/curated")
+    curated_files = sorted(curated_dir.glob("date=*.parquet"))
+    assert curated_files, "Expected committed curated archive partitions in data/curated"
+    latest_curated = date.fromisoformat(curated_files[-1].stem.split("=", 1)[1])
+    # Anchor offline CI to the latest committed partition (capped at wall-clock today so
+    # future-dated partitions still fail), matching test_nwp_dataset_integrity.
+    verify_curated_dataset_integrity(curated_dir, today=min(_today(), latest_curated))
 
 
 def test_data_check_rejects_gap_overlapping_parquet(tmp_path: Path) -> None:
