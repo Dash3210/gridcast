@@ -66,6 +66,8 @@ def assert_baseline_provenance(
     2. Read from raw store: row exists and actual is non-null at that instant.
     3. Match store value: forecast equals raw store's actual value at source_period_start_utc.
     """
+    if df.empty:
+        raise AssertionError("guard — provenance: prediction frame is empty")
     if "source_period_start_utc" not in df.columns:
         raise AssertionError("guard — provenance: missing 'source_period_start_utc' column")
     if "issue_time" not in df.columns:
@@ -96,29 +98,30 @@ def assert_baseline_provenance(
     if "period_start_utc" not in raw_store.columns or "actual" not in raw_store.columns:
         raise AssertionError("guard — provenance: raw store missing 'period_start_utc' or 'actual'")
 
-    # Lookup by source timestamp
-    unique_issues = df.drop_duplicates(subset=["issue_time"])
-    for _, row in unique_issues.iterrows():
-        it = pd.Timestamp(row["issue_time"])
-        it_utc = it.tz_localize("UTC") if it.tzinfo is None else it.tz_convert("UTC")
-        src_ts = it_utc - ACTUAL_AVAILABILITY_LAG
+    # Pre-index raw store and prediction issue timestamps once (O(N_store + N_df))
+    store_ts = pd.to_datetime(raw_store["period_start_utc"], utc=True)
+    store_lookup: dict[pd.Timestamp, float | None] = {}
+    for ts_val, act_val in zip(store_ts, raw_store["actual"], strict=True):
+        if ts_val not in store_lookup:
+            store_lookup[ts_val] = None if pd.isna(act_val) else float(act_val)
 
-        store_rows = raw_store[pd.to_datetime(raw_store["period_start_utc"], utc=True) == src_ts]
-        if store_rows.empty:
+    issue_ts_series = pd.to_datetime(df["issue_time"], utc=True)
+    forecasts_arr = df["forecast"].to_numpy(dtype=float)
+
+    for it_utc, idx in issue_ts_series.groupby(issue_ts_series).groups.items():
+        src_ts = pd.Timestamp(it_utc) - ACTUAL_AVAILABILITY_LAG
+        if src_ts not in store_lookup:
             raise AssertionError(
                 f"guard — provenance: store row does not exist at instant {src_ts}"
             )
-        store_actual = store_rows["actual"].iloc[0]
-        if pd.isna(store_actual):
+        store_actual = store_lookup[src_ts]
+        if store_actual is None:
             raise AssertionError(
                 f"guard — provenance: store row at {src_ts} has null actual"
             )
 
-        expected_val = float(store_actual)
-        matching_preds = (
-            df[pd.to_datetime(df["issue_time"], utc=True) == it_utc]["forecast"]
-            .to_numpy(dtype=float)
-        )
+        expected_val = store_actual
+        matching_preds = forecasts_arr[df.index.get_indexer(idx)]
         val_mismatches = ~np.isclose(matching_preds, expected_val, rtol=1e-5, atol=1e-7)
         if val_mismatches.any():
             bad_pred = matching_preds[val_mismatches][0]
@@ -191,6 +194,22 @@ def predict_seasonal_naive(
     forecasts: list[float] = []
     source_ts_list: list[pd.Timestamp] = []
 
+    if isinstance(history_actuals, pd.Series):
+        norm_idx = pd.to_datetime(history_actuals.index, utc=True)
+        if norm_idx.has_duplicates:
+            raise ValueError("history_actuals Series contains duplicate timestamps")
+        lookup: dict[pd.Timestamp, float] = {
+            ts: float(v) if pd.notna(v) else np.nan
+            for ts, v in zip(norm_idx, history_actuals.to_numpy(), strict=True)
+        }
+    else:
+        lookup = {
+            pd.Timestamp(k).tz_localize("UTC")
+            if pd.Timestamp(k).tzinfo is None
+            else pd.Timestamp(k).tz_convert("UTC"): (float(v) if v is not None else np.nan)
+            for k, v in history_actuals.items()
+        }
+
     for it, tt in zip(issue_times, target_times, strict=True):
         cutoff = it - ACTUAL_AVAILABILITY_LAG
         # Step back in 24h increments until source timestamp is <= cutoff
@@ -198,11 +217,7 @@ def predict_seasonal_naive(
         while source_ts > cutoff:
             source_ts -= pd.Timedelta(hours=24)
 
-        if isinstance(history_actuals, pd.Series):
-            val = history_actuals.get(source_ts, np.nan)
-        else:
-            val = history_actuals.get(source_ts, np.nan)
-
+        val = lookup.get(source_ts, np.nan)
         forecasts.append(float(val) if val is not None else np.nan)
         source_ts_list.append(source_ts)
 

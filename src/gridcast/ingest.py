@@ -349,16 +349,16 @@ class Client:
 
 def partition_path(local_date: date | str, base_dir: Path | None = None) -> Path:
     """Return path to the curated Parquet partition file for a given local date."""
-    d_str = local_date.isoformat() if isinstance(local_date, date) else str(local_date)
+    d_val = local_date if isinstance(local_date, date) else date.fromisoformat(str(local_date))
     target_dir = base_dir if base_dir is not None else CURATED_DIR_DEFAULT
-    return target_dir / f"date={d_str}.parquet"
+    return target_dir / f"date={d_val.isoformat()}.parquet"
 
 
 def cache_path(local_date: date | str, cache_dir: Path | None = None) -> Path:
     """Return path to the raw HTTP cache file for a given local date."""
-    d_str = local_date.isoformat() if isinstance(local_date, date) else str(local_date)
+    d_val = local_date if isinstance(local_date, date) else date.fromisoformat(str(local_date))
     target_dir = cache_dir if cache_dir is not None else CACHE_DIR_DEFAULT
-    return target_dir / f"{d_str}.json.gz"
+    return target_dir / f"{d_val.isoformat()}.json.gz"
 
 
 def fetch_range_for_day(client: Client, local_date: date | str) -> dict:
@@ -855,16 +855,22 @@ def upsert_day(
                     prior_forecast_was_null = pd.isna(prior.get("forecast"))
                     prior["forecast"] = row_dict["forecast"]
                     if prior_forecast_was_null and pd.isna(prior.get("forecast_first_seen_at")):
+                        fs_val = row_dict.get("forecast_first_seen_at")
                         prior["forecast_first_seen_at"] = (
-                            row_dict.get("forecast_first_seen_at") or row_dict["ingested_at"]
+                            row_dict["ingested_at"]
+                            if fs_val is None or pd.isna(fs_val)
+                            else fs_val
                         )
                 if pd.notna(row_dict["actual"]) and row_dict["actual"] is not None:
                     prior_actual_was_null = pd.isna(prior.get("actual"))
                     prior["actual"] = row_dict["actual"]
                     prior["index"] = row_dict["index"]
                     if prior_actual_was_null and pd.isna(prior.get("first_seen_at")):
+                        a_fs = row_dict.get("first_seen_at")
                         prior["first_seen_at"] = (
-                            row_dict.get("first_seen_at") or row_dict["ingested_at"]
+                            row_dict["ingested_at"]
+                            if a_fs is None or pd.isna(a_fs)
+                            else a_fs
                         )
                 prior["ingested_at"] = max(prior["ingested_at"], row_dict["ingested_at"])
 
@@ -2216,6 +2222,7 @@ def check_mix_coverage_and_retry(
         return 0, 0
 
     periods_recovered = 0
+    failed_retry_periods: set[pd.Timestamp] = set()
     for _d, p_start in missing:
         s_dt = p_start.astimezone(UTC_TZ) + timedelta(minutes=30)
         e_dt = s_dt + timedelta(minutes=30)
@@ -2228,6 +2235,7 @@ def check_mix_coverage_and_retry(
                 for ret_date, grp in frame.groupby("local_date"):
                     upsert_mix_day(grp, ret_date, base_dir=m_dir)
         except Exception as exc:
+            failed_retry_periods.add(p_start)
             logger.warning("Targeted retry for %s failed: %s", p_start, exc)
 
     recovered_present: set[pd.Timestamp] = set()
@@ -2240,15 +2248,18 @@ def check_mix_coverage_and_retry(
         curr += timedelta(days=1)
 
     still_missing: list[tuple[date, pd.Timestamp]] = []
+    confirmed_empty: list[tuple[date, pd.Timestamp]] = []
     for d, ts in missing:
         if ts in recovered_present:
             periods_recovered += 1
         else:
             still_missing.append((d, ts))
+            if ts not in failed_retry_periods:
+                confirmed_empty.append((d, ts))
 
     record_source_gaps(
         store="mix",
-        missing_periods=still_missing,
+        missing_periods=confirmed_empty,
         present_periods=recovered_present,
         audit_dir=a_dir,
         source_gaps_path=source_gaps_path,
@@ -2327,14 +2338,19 @@ def check_weather_coverage_and_retry(
 
     hours_recovered = 0
     missing_dates = sorted({d for d, _ in missing})
+    failed_retry_dates: set[date] = set()
     for d in missing_dates:
         try:
-            payload = client_inst.get_weather_previous_runs(start_date=d, end_date=d)
+            payload = client_inst.get_weather_previous_runs(
+                start_date=d - timedelta(days=1),
+                end_date=d + timedelta(days=1),
+            )
             frame = weather_payload_to_frame(payload)
             day_data = frame[frame["local_date"] == d]
             if not day_data.empty:
                 upsert_weather_day(day_data, d, base_dir=w_dir)
         except Exception as exc:
+            failed_retry_dates.add(d)
             logger.warning("Targeted weather retry for %s failed: %s", d, exc)
 
     recovered_present: set[pd.Timestamp] = set()
@@ -2347,15 +2363,18 @@ def check_weather_coverage_and_retry(
         curr += timedelta(days=1)
 
     still_missing: list[tuple[date, pd.Timestamp]] = []
+    confirmed_empty: list[tuple[date, pd.Timestamp]] = []
     for d, h in missing:
         if h in recovered_present:
             hours_recovered += 1
         else:
             still_missing.append((d, h))
+            if d not in failed_retry_dates:
+                confirmed_empty.append((d, h))
 
     record_source_gaps(
         store="weather",
-        missing_periods=still_missing,
+        missing_periods=confirmed_empty,
         present_periods=recovered_present,
         audit_dir=a_dir,
         source_gaps_path=source_gaps_path,

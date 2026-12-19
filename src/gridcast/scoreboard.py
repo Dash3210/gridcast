@@ -240,9 +240,9 @@ def fetch_live_neso_fw48h(
         )
         resp.raise_for_status()
         payload = resp.json()
+        return parse_live_neso_fw48h_payload(payload, issued_at=snap_time)
     except Exception:
         return {}
-    return parse_live_neso_fw48h_payload(payload, issued_at=snap_time)
 
 
 def _resolve_issue_timestamp(
@@ -1782,10 +1782,12 @@ def score_forecasts(
         )
     )
 
+    legacy_schema = False
     if scores_path.exists() and scores_path.stat().st_size > 0:
         existing_scores = pd.read_csv(scores_path)
         if "neso_source" not in existing_scores.columns:
             existing_scores["neso_source"] = "archive_at_scoring"
+            legacy_schema = True
         existing_keys = set(
             zip(
                 pd.to_datetime(existing_scores["issue_time"], utc=True),
@@ -1835,15 +1837,19 @@ def score_forecasts(
             if part_path.exists():
                 curated_cache[local_d] = pd.read_parquet(part_path)
             else:
-                found = False
-                for p in sorted(curated_dir.glob("*.parquet")):
-                    pdf = pd.read_parquet(p)
-                    if "period_start_utc" in pdf.columns:
-                        curated_cache[local_d] = pdf
-                        found = True
-                        break
-                if not found:
+                if any(curated_dir.glob("date=*.parquet")):
                     curated_cache[local_d] = pd.DataFrame()
+                else:
+                    flat_frames = [
+                        pdf
+                        for p in sorted(curated_dir.glob("*.parquet"))
+                        if "period_start_utc" in (pdf := pd.read_parquet(p)).columns
+                    ]
+                    curated_cache[local_d] = (
+                        pd.concat(flat_frames, ignore_index=True)
+                        if flat_frames
+                        else pd.DataFrame()
+                    )
 
         cdf = curated_cache[local_d]
         if cdf.empty or "period_start_utc" not in cdf.columns or "actual" not in cdf.columns:
@@ -1911,7 +1917,10 @@ def score_forecasts(
     scores_path.parent.mkdir(parents=True, exist_ok=True)
     if new_rows:
         new_df = pd.DataFrame(new_rows)
-        if scores_path.exists() and scores_path.stat().st_size > 0:
+        if legacy_schema:
+            merged_scores = pd.concat([existing_scores, new_df], ignore_index=True)
+            merged_scores.to_csv(scores_path, mode="w", header=True, index=False)
+        elif scores_path.exists() and scores_path.stat().st_size > 0:
             new_df.to_csv(scores_path, mode="a", header=False, index=False)
         else:
             new_df.to_csv(scores_path, mode="w", header=True, index=False)

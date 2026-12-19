@@ -244,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-fail-on-gate",
         dest="fail_on_gate",
         action="store_false",
-        default=False,
+        default=True,
         help="Do not return non-zero exit code if gate fails.",
     )
 
@@ -676,8 +676,8 @@ def run_backtest_cli(
             print(f"{h_int:<8}{cnt:<10}{m_mae:<14}{o_mae:<16}{p_mae:<14}{s_mae:<16}{sk:<14}")
         print("=" * 94)
 
-    evaluate_gate(results, threshold=threshold, verbose=verbose)
-    return 0
+    verdict = evaluate_gate(results, threshold=threshold, verbose=verbose)
+    return 1 if fail_on_gate and verdict != "PASS" else 0
 
 
 def run_eval_cli(

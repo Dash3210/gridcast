@@ -57,16 +57,16 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Copy pinned model, interval, runtime metadata, and evaluation fixture artifacts.
-COPY --chown=gridcast:gridcast data/models ./data/models
-COPY --chown=gridcast:gridcast data/eval ./data/eval
+# Copy pinned model, interval, runtime metadata, and evaluation fixture artifacts (read-only for runtime user).
+COPY data/models ./data/models
+COPY data/eval ./data/eval
 
 # Copy committed operational snapshot (curated, mix, nwp, scoreboard) so stateless
 # deployments (e.g. Render free tier) serve immediately; runtime :ro mounts overlay these.
-COPY --chown=gridcast:gridcast data/curated ./data/curated
-COPY --chown=gridcast:gridcast data/mix ./data/mix
-COPY --chown=gridcast:gridcast data/nwp ./data/nwp
-COPY --chown=gridcast:gridcast data/scoreboard ./data/scoreboard
+COPY data/curated ./data/curated
+COPY data/mix ./data/mix
+COPY data/nwp ./data/nwp
+COPY data/scoreboard ./data/scoreboard
 
 # Build-time runtime integrity check: enforce LightGBM version and artifact hashes.
 RUN python -c "import json, lightgbm as lgb; from pathlib import Path; r = json.loads(Path('data/models/runtime.json').read_text(encoding='utf-8')); assert lgb.__version__ == r['lightgbm_version'], f'LightGBM {lgb.__version__} != {r[\"lightgbm_version\"]}'; from gridcast.serve import verify_startup_environment; verify_startup_environment()"
@@ -76,6 +76,6 @@ USER gridcast
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import os, sys, urllib.request; port = os.environ.get('PORT', '8000'); resp = urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3); sys.exit(0 if resp.status == 200 else 1)"]
+    CMD ["python", "-c", "import os, sys, urllib.request; port = os.environ.get('PORT') or '8000'; resp = urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3); sys.exit(0 if resp.status == 200 else 1)"]
 
 CMD ["sh", "-c", "exec uvicorn gridcast.serve:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

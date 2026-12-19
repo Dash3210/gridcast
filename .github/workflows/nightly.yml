@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/curated data/weather data/mix data/nwp data/scoreboard docs/scoreboard.md docs/index.html
+          git add data/curated data/weather data/mix data/nwp data/audit data/scoreboard docs/scoreboard.md docs/index.html
           if git diff --staged --quiet; then
             echo "Nothing to commit: no new data and no new scores."
             exit 0
@@ -75,4 +75,23 @@ jobs:
           git push origin HEAD:main
 
       - name: Report the record so far
-        run: grep -i "consecutive days recorded" docs/scoreboard.md || echo "not yet reported"
+        run: |
+          grep -i "consecutive days recorded" docs/scoreboard.md || {
+            rc=$?
+            if [ "$rc" -eq 1 ]; then
+              echo "not yet reported"
+            else
+              exit "$rc"
+            fi
+          }
+
+      - name: Trigger profile README sync (when PROFILE_SYNC_TOKEN is configured)
+        if: env.PROFILE_SYNC_TOKEN != ''
+        env:
+          PROFILE_SYNC_TOKEN: ${{ secrets.PROFILE_SYNC_TOKEN }}
+        run: |
+          curl -fsS -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${PROFILE_SYNC_TOKEN}" \
+            https://api.github.com/repos/Dash3210/Dash3210/actions/workflows/sync-gridcast.yml/dispatches \
+            -d '{"ref":"main"}' || echo "Profile sync dispatch skipped (non-fatal)"

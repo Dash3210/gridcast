@@ -37,7 +37,6 @@ from gridcast.features import (
 )
 from gridcast.models import (
     DEFAULT_LGBM_PARAMS,
-    assert_baseline_provenance,
     get_model_artifact_hash,
     load_model_booster,
     predict_lgbm,
@@ -338,6 +337,13 @@ def compute_gate_value(per_horizon_table: pd.DataFrame, mae_col: str = "model_ma
         msg = f"per_horizon_table must have exactly 96 horizons, got {len(per_horizon_table)}"
         raise ValueError(msg)
 
+    if "horizon" in per_horizon_table.columns:
+        present_h = sorted(per_horizon_table["horizon"].astype(int).tolist())
+        if present_h != list(range(1, 97)):
+            raise ValueError(
+                "per_horizon_table must contain each unique horizon 1..96 exactly once"
+            )
+
     if "count" in per_horizon_table.columns:
         zero_counts = per_horizon_table[per_horizon_table["count"] == 0]
         if not zero_counts.empty:
@@ -354,7 +360,13 @@ def compute_gate_value(per_horizon_table: pd.DataFrame, mae_col: str = "model_ma
             f"{len(nan_h)} horizon(s) are null: {nan_h}"
         )
 
-    total_mae = float(per_horizon_table[mae_col].sum())
+    mae_vals = per_horizon_table[mae_col].to_numpy(dtype=float)
+    if not np.isfinite(mae_vals).all():
+        raise ValueError(
+            f"Silent denominator defect guard: all 96 horizons must have finite {mae_col}"
+        )
+
+    total_mae = float(mae_vals.sum())
     return total_mae / 96.0
 
 
@@ -541,9 +553,8 @@ def run_rolling_origin_backtest(
         # 5. Predict model
         m_preds = predict_lgbm(booster, test_fold, feature_columns=feature_columns)
 
-        # 6. Predict baselines
+        # 6. Predict baselines (predict_persistence already enforces assert_baseline_provenance)
         pers_df = predict_persistence(test_fold, raw_store=raw_curated_store)
-        assert_baseline_provenance(pers_df, raw_store=raw_curated_store)
 
         sn_df = predict_seasonal_naive(test_fold, history_actuals=act_map)
 

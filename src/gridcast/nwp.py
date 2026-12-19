@@ -16,7 +16,9 @@ serving and containerised deployments stay 100% offline-deterministic.
 from __future__ import annotations
 
 import logging
+import os
 import random
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
@@ -292,6 +294,16 @@ def _fetch_live_forecast_horizon(
     return merged[NWP_SCHEMA_COLUMNS].reset_index(drop=True)
 
 
+def _expected_hours_for_london_date(d: date) -> int:
+    """Return the exact number of hours (23, 24, or 25) for a Europe/London local date."""
+    start = datetime(d.year, d.month, d.day, 0, 0, tzinfo=LONDON_TZ).astimezone(timezone.utc)
+    next_d = d + timedelta(days=1)
+    end = datetime(
+        next_d.year, next_d.month, next_d.day, 0, 0, tzinfo=LONDON_TZ
+    ).astimezone(timezone.utc)
+    return int((end - start).total_seconds() // 3600)
+
+
 def _is_historical_partition_complete(path: Path) -> bool:
     """Return True if a past partition already holds non-null previous_runs values."""
     if not path.exists():
@@ -300,7 +312,16 @@ def _is_historical_partition_complete(path: Path) -> bool:
         df = pd.read_parquet(path)
     except Exception:
         return False
-    if df.empty or len(df) < 23:
+    if df.empty or "period_start_utc" not in df.columns:
+        return False
+    try:
+        d_val = date.fromisoformat(path.stem.removeprefix("date="))
+        expected_hours = _expected_hours_for_london_date(d_val)
+    except ValueError:
+        expected_hours = 24
+    if len(df) != expected_hours:
+        return False
+    if not pd.to_datetime(df["period_start_utc"], utc=True).is_unique:
         return False
     if "source_kind" not in df.columns or not (df["source_kind"] == "previous_runs").all():
         return False
@@ -326,9 +347,19 @@ def _write_daily_partitions(
             continue
         part = grp.drop_duplicates(subset=["period_start_utc"]).sort_values("period_start_utc")
         part = part[NWP_SCHEMA_COLUMNS].reset_index(drop=True)
-        tmp_path = out_path.with_suffix(".parquet.tmp")
-        part.to_parquet(tmp_path, index=False)
-        tmp_path.replace(out_path)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=out_path.parent,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            part.to_parquet(tmp_path, index=False)
+            os.replace(tmp_path, out_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
         written += 1
     return written
 

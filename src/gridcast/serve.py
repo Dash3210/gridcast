@@ -158,7 +158,7 @@ def _check_source_availability(
     # 1. Intensity actuals
     if intensity_df is None:
         c_p = Path(curated_dir) if curated_dir is not None else None
-        if c_p is None or not c_p.exists() or not any(c_p.glob("date=*.parquet")):
+        if c_p is None or not c_p.exists() or not any(c_p.glob("*.parquet")):
             for feat in declared_features:
                 if feat.startswith("actual_"):
                     raise FeatureSourceGapError(
@@ -181,7 +181,7 @@ def _check_source_availability(
     has_weather_features = any(f.startswith("temperature") for f in declared_features)
     if weather_df is None:
         w_p = Path(weather_dir) if weather_dir is not None else None
-        if w_p is None or not w_p.exists() or not any(w_p.glob("date=*.parquet")):
+        if w_p is None or not w_p.exists() or not any(w_p.glob("*.parquet")):
             if has_weather_features:
                 for feat in declared_features:
                     if feat.startswith("temperature"):
@@ -207,7 +207,7 @@ def _check_source_availability(
     )
     if mix_df is None:
         m_p = Path(mix_dir) if mix_dir is not None else None
-        if m_p is None or not m_p.exists() or not any(m_p.glob("date=*.parquet")):
+        if m_p is None or not m_p.exists() or not any(m_p.glob("*.parquet")):
             if has_mix_features:
                 for feat in declared_features:
                     if (
@@ -238,7 +238,7 @@ def _check_source_availability(
     has_nwp_features = any(f.startswith("nwp_") for f in declared_features)
     if nwp_df is None:
         n_p = Path(nwp_dir) if nwp_dir is not None else None
-        if n_p is None or not n_p.exists() or not any(n_p.glob("date=*.parquet")):
+        if n_p is None or not n_p.exists() or not any(n_p.glob("*.parquet")):
             if has_nwp_features:
                 for feat in declared_features:
                     if feat.startswith("nwp_"):
@@ -315,14 +315,14 @@ def resolve_features_for_issue(
                 issue_ts = issue_ts.tz_localize("UTC")
             else:
                 issue_ts = issue_ts.tz_convert("UTC")
-    elif isinstance(issue_time, (date, datetime)):
-        issue_ts = issue_time_for_date(issue_time)
     elif isinstance(issue_time, pd.Timestamp):
         issue_ts = (
             issue_time.tz_localize("UTC")
             if issue_time.tzinfo is None
             else issue_time.tz_convert("UTC")
         )
+    elif isinstance(issue_time, (date, datetime)):
+        issue_ts = issue_time_for_date(issue_time)
     else:
         raise TypeError(f"Unsupported issue_time type: {type(issue_time)}")
 
@@ -738,8 +738,13 @@ def get_served_issue_status(
         return today_anchor_ts, True, None, df
     except FeatureSourceGapError as exc:
         fallback_reason = f"Today's issue ({today_str}) is not buildable: {exc}"
-    except Exception as exc:
-        fallback_reason = f"Today's issue ({today_str}) is not buildable: {exc}"
+    except Exception:
+        logger.exception(
+            "Today's issue (%s) failed unexpectedly during servability check", today_str
+        )
+        fallback_reason = (
+            f"Today's issue ({today_str}) is not buildable due to an internal data error."
+        )
 
     partitions: list[Path] = []
     if st.curated_dir.exists():
@@ -1731,13 +1736,14 @@ def create_app(
                             ),
                         },
                     )
-                if not (q10_val <= 0.0 <= q90_val):
+                if not (q10_val <= 0.0 <= q90_val and q90_val > q10_val):
                     raise HTTPException(
                         status_code=422,
                         detail={
                             "error": "ValidationError",
                             "message": (
-                                f"Reloaded interval horizon '{h_key}' violates q10 <= 0.0 <= q90."
+                                f"Reloaded interval horizon '{h_key}' violates "
+                                "q10 <= 0.0 <= q90 with positive width."
                             ),
                         },
                     )

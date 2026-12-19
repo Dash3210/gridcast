@@ -137,15 +137,19 @@ V3_FEATURE_COLUMNS: Final[list[str]] = [
 
 MODEL_FEATURE_COLUMNS: Final[list[str]] = list(FEATURE_COLUMNS)
 
+ALLOWED_MODEL_INPUT_COLUMNS: Final[set[str]] = {
+    *FEATURE_COLUMNS,
+    *WEATHER_FEATURE_COLUMNS,
+    *FRESH_MIX_FEATURE_COLUMNS,
+    *NWP_FEATURE_COLUMNS,
+}
+
 ALLOWED_FRAME_COLUMNS: Final[set[str]] = {
     "issue_time",
     "horizon",
     "target_time",
     "y",
-    *FEATURE_COLUMNS,
-    *WEATHER_FEATURE_COLUMNS,
-    *FRESH_MIX_FEATURE_COLUMNS,
-    *NWP_FEATURE_COLUMNS,
+    *ALLOWED_MODEL_INPUT_COLUMNS,
 }
 
 __all__: list[str] = [
@@ -275,6 +279,11 @@ def select_model_inputs(
                     undeclared columns not in ALLOWED_FRAME_COLUMNS.
     """
     target_cols = list(feature_columns) if feature_columns is not None else list(FEATURE_COLUMNS)
+    disallowed = [c for c in target_cols if c not in ALLOWED_MODEL_INPUT_COLUMNS]
+    if disallowed:
+        raise ValueError(
+            f"Requested feature_columns contain non-feature/forbidden columns: {disallowed}"
+        )
     missing = [c for c in target_cols if c not in frame.columns]
     if missing:
         raise ValueError(f"Frame is missing declared feature columns: {missing}")

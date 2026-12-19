@@ -71,7 +71,7 @@ jobs:
           echo "$SERVE_OUTPUT" | grep -F "1c4ba5a92ffa4a9cd27a31addb2374cd8b166f06bb16b2a979ca2b850cd16075"
 
       - name: Assert clean working tree (no writes under data/ or repository)
-        run: git diff --exit-code
+        run: test -z "$(git status --porcelain --untracked-files=all)"
 
   docker:
     name: Docker Container Build & Smoke Verification

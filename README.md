@@ -10,15 +10,16 @@
 
 See the full Markdown report in [docs/scoreboard.md](docs/scoreboard.md) and the **live static HTML/SVG scoreboard** at **[https://dash3210.github.io/gridcast/](https://dash3210.github.io/gridcast/)** (generated deterministically on `main` into [docs/index.html](docs/index.html) from `data/scoreboard/scores.csv`, `data/scoreboard/forecasts.parquet`, and `data/eval/frozen_split_v3.parquet`).
 
-- **Record span:** `30 consecutive days recorded` (`2026-11-02 to 2026-12-05`, scoreboard started `2026-11-02`)
-- **Models on the scoreboard:** `lgbm-v3` (promoted `2026-12-06`, issuing nightly with live NESO `/fw48h` issue-time snapshots per ADR-035 & ADR-036), historical `lgbm-v2` (`1,720` settled points across `19` daily issues `2026-11-16` to `2026-12-05`, preserved intact), and the continuous `persistence-v0` baseline (`3,064` settled points; `36.57` macro MAE overall)
+- **Record span:** `48 days live` (`2026-11-02 to 2026-12-19`, scoreboard started `2026-11-02`; `30` consecutive days in the opening unbroken streak)
+- **Models on the scoreboard:** `lgbm-v3` (promoted `2026-12-06`, `671` settled points, `21.36` macro MAE overall; `21.84` vs `29.43` NESO `+25.78%` skill across `435` verified at-issue `/fw48h` snapshots), historical `lgbm-v2` (`1,920` settled points across `20` daily issues `2026-11-16` to `2026-12-08`, preserved intact), and the continuous `persistence-v0` baseline (`4,031` settled points; `38.11` macro MAE overall)
 
 | Live Plane / Source | Model | Date Range | Scored Points | Model MAE (Macro / Row) | Operator MAE | Notes |
 |---|---|---|---|---|---|---|
-| All Settled Points | `lgbm-v3` | Next scheduled cron | Next cron | — | — | Promoted (`22.198` frozen MAE; first scheduled nightly issue after merge) |
-| All Settled Points | `lgbm-v2` | `2026-11-16` to `2026-12-05` | `1,720` | `30.77` / `30.74` | — | `0–12h`: `27.13` (`452`), `12–24h`: `26.97` (`432`), `24–36h`: `39.40` (`428`), `36–48h`: `29.63` (`408`) |
-| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-12-05` | `3,064` | `36.57` / `36.48` | — | `0–12h`: `29.52` (`788`), `12–24h`: `34.25` (`768`), `24–36h`: `41.19` (`764`), `36–48h`: `41.32` (`744`) |
-| `snapshot_at_issue` (verified vintage) | `lgbm-v3` / `persistence-v0` | Live forward capture | Live capture | — | — | Live NESO `/fw48h` snapshot capture enabled (`target_time >= issued_at`, ADR-035) |
+| All Settled Points | `lgbm-v3` | `2026-12-07` to `2026-12-19` | `671` | `21.36` / `21.41` | — | `0–12h`: `20.60` (`197`), `12–24h`: `18.04` (`168`), `24–36h`: `24.37` (`162`), `36–48h`: `23.10` (`144`) |
+| All Settled Points | `lgbm-v2` | `2026-11-16` to `2026-12-08` | `1,920` | `33.18` / `33.18` | — | `0–12h`: `28.31` (`480`), `12–24h`: `30.21` (`480`), `24–36h`: `41.70` (`480`), `36–48h`: `32.50` (`480`) |
+| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-12-19` | `4,031` | `38.11` / `38.01` | — | `0–12h`: `29.47` (`1,037`), `12–24h`: `36.18` (`1,008`), `24–36h`: `43.96` (`1,002`), `36–48h`: `42.84` (`984`) |
+| `snapshot_at_issue` (verified vintage) | `lgbm-v3` | `2026-12-07` to `2026-12-19` | `435` | `21.84` | `29.43` | **+25.78% skill vs NESO** (`target_time >= issued_at`, ADR-035) |
+| `snapshot_at_issue` (verified vintage) | `persistence-v0` | `2026-12-07` to `2026-12-19` | `487` | `53.74` | `29.44` | `-82.55%` skill vs NESO (`target_time >= issued_at`, ADR-035) |
 | `archive_at_scoring` (unverified vintage) | `persistence-v0` | `2026-11-02` to `2026-11-02` | `33` (`h=1..33`) | `24.67` | `9.15` | *Published NESO forecast for the same periods, vintage unverified; refusing to aggregate across sources (ADR-022)* |
 
 ![GridCast lgbm-v2 to lgbm-v3 accuracy breakthrough and live scoreboard](docs/assets/01_gridcast_v3_editorial.png)
@@ -149,7 +150,7 @@ Phase P2 provides a bounded feature construction pipeline in `gridcast.features`
 - **Bounded Feature Set (ADR-006, ADR-008, ADR-011)**:
   - *Keys*: `issue_time`, `horizon`, `target_time` (`issue_time + horizon * 30min`).
   - *Target (`y`)*: Realised carbon intensity `actual` at `target_time` (nullable for unsettled targets).
-  - *Actual Features (ADR-016)*: Parameterized availability allowance `ACTUAL_AVAILABILITY_LAG = 3 hours` (`pd.Timedelta(hours=3)`), chosen on 2026-11-02 based on observed NESO publication delays, applied uniformly across all 96 horizons. Features comprise `actual_recent_3h` (the most recent actual available at issue time, for the half hour ending immediately before `issue_time - ACTUAL_AVAILABILITY_LAG`, renamed from `actual_lag_1h`), and historical lags `actual_lag_24h`, `actual_lag_48h`, `actual_lag_168h` relative to `issue_time`. `actual_lag_2h` and `actual_lag_3h` are dropped as unavailable under the 3-hour allowance.
+  - *Actual Features (ADR-016)*: Parameterized availability allowance `ACTUAL_AVAILABILITY_LAG = 3 hours` (`pd.Timedelta(hours=3)`), chosen on 2026-11-02 based on observed NESO publication delays, applied uniformly across all 96 horizons. Features comprise `actual_recent_3h` (the actual for the half-hour starting at `issue_time - ACTUAL_AVAILABILITY_LAG`, renamed from `actual_lag_1h`), and historical lags `actual_lag_24h`, `actual_lag_48h`, `actual_lag_168h` relative to `issue_time`. `actual_lag_2h` and `actual_lag_3h` are dropped as unavailable under the 3-hour allowance.
   - *Actual Rolling Stats*: 3h, 24h, and 168h rolling mean and std, each window strictly ending at `issue_time - ACTUAL_AVAILABILITY_LAG`.
   - *Calendar*: `hour_of_day`, `day_of_week`, `month`, `is_weekend`, `is_uk_bank_holiday` (from static 2024-2027 register), plus sin/cos cyclical encodings of hour and day-of-year evaluated at `target_time`.
   - *2m Temperature Weather (ADR-018)*: Dropped per pre-registered ablation (`temperature`, `temperature_24h_mean`, `temperature_24h_min` remain excluded).
@@ -459,9 +460,10 @@ gridcast/
     |-- cache/
     |   `-- http/         # Raw gzipped HTTP cache replay buffer (gitignored, 90-day retention)
     |-- curated/          # Committed append-only daily carbon intensity Parquet partitions
-    |-- eval/             # Frozen evaluation fixtures (`frozen_split_v1/v2`, `gate_threshold.json`, `negative_control.parquet`)
+    |-- eval/             # Frozen evaluation fixtures (`frozen_split_v3.parquet`/`.json`, historical `v1/v2`, `gate_threshold.json`, `negative_control.parquet`)
     |-- mix/              # Committed daily generation mix Parquet partitions
-    |-- models/           # Pinned production artifacts (`lgbm_model.txt`, `interval_v2.json`, `runtime.json`)
+    |-- models/           # Pinned production artifacts (`lgbm_model.txt`, `interval_v3.json`, `runtime.json`)
+    |-- nwp/              # Committed 3-hub 100m wind & solar NWP Parquet partitions (`previous_runs` + forward `live_forecast`)
     |-- scoreboard/       # Live scoreboard forecasts (`forecasts.parquet`) and scores (`scores.csv`)
     `-- weather/          # Committed daily weather forecast Parquet partitions
 ```
