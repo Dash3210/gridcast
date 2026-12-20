@@ -11,9 +11,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
@@ -21,6 +20,9 @@ from gridcast.features import (
     ACTUAL_AVAILABILITY_LAG,
     select_model_inputs,
 )
+
+if TYPE_CHECKING:
+    import lightgbm as lgb
 
 __all__: list[str] = [
     "DEFAULT_LGBM_PARAMS",
@@ -257,6 +259,11 @@ def train_lgbm(
     Returns:
         Trained LightGBM Booster artifact.
     """
+    # Load the native runtime only on model paths. Importing it for a
+    # baseline-only command can abort interpreter shutdown without ever
+    # constructing a Booster, which breaks the nightly outage-skip path.
+    import lightgbm as lgb
+
     X_mat = select_model_inputs(X_train, feature_columns=feature_columns)
     y_vec = np.asarray(y_train, dtype=float)
 
@@ -337,6 +344,8 @@ def get_model_artifact_hash(artifact_path: Path | str = "data/models/lgbm_model.
 
 def load_model_booster(artifact_path: Path | str = "data/models/lgbm_model.txt") -> lgb.Booster:
     """Load LightGBM Booster from artifact file, CRLF-safe across platforms."""
+    import lightgbm as lgb
+
     p = Path(artifact_path)
     if not p.exists():
         raise FileNotFoundError(f"Model artifact not found at {p}")
