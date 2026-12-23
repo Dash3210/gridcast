@@ -36,15 +36,15 @@ scoreboard started 2026-11-02; consecutive days recorded: 30
 
 ### persistence-v0
 
-- **Date range covered:** 2026-11-02 to 2026-12-19
-- **Scored points:** 4073
-- **Model MAE (macro mean, h=1..96):** 38.36
-- **Model MAE (row mean):** 38.25
-- **Operator vintage breakdown:** snapshot_at_issue: 528, archive_at_scoring: 33, none: 3512
+- **Date range covered:** 2026-11-02 to 2026-12-23
+- **Scored points:** 4089
+- **Model MAE (macro mean, h=1..96):** 38.55
+- **Model MAE (row mean):** 38.41
+- **Operator vintage breakdown:** snapshot_at_issue: 528, archive_at_scoring: 33, none: 3528
 
 | Horizon Bucket | Scored Points | Model MAE |
 |---|---|---|
-| 0–12h | 1047 | 29.55 |
+| 0–12h | 1063 | 30.30 |
 | 12–24h | 1019 | 37.02 |
 | 24–36h | 1012 | 43.60 |
 | 36–48h | 995 | 43.24 |
