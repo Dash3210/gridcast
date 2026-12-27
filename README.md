@@ -2,47 +2,62 @@
 
 [![CI](https://github.com/Dash3210/gridcast/actions/workflows/ci.yml/badge.svg)](https://github.com/Dash3210/gridcast/actions/workflows/ci.yml) [![Nightly](https://github.com/Dash3210/gridcast/actions/workflows/nightly.yml/badge.svg)](https://github.com/Dash3210/gridcast/actions/workflows/nightly.yml)
 
-**Target.** gridcast is a forecasting service for Great Britain's half-hourly grid carbon intensity (containerised in Phase P5), forecasting 48 hours ahead and gated in CI on forecast accuracy. It aims to answer whether a solo open-source model can beat the National Energy System Operator's (NESO) published forecast on a permanent, public scoreboard.
+**Why this exists.** Great Britain's electricity grid swings between clean wind power (~20 gCO2/kWh) and fossil gas (~250+ gCO2/kWh) every day. Forecasting that swing 48 hours ahead lets EV chargers, heat pumps, and compute workloads shift to cleaner, cheaper hours.
 
-> **Production model (`lgbm-v3`, ADR-036):** On the frozen evaluation split (frozen fixture v3, sha256 d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f, archive commit 3617143, window 2026-09-05 to 2026-11-01, 15 origins; 2026-09-04 23:00 UTC to 2026-10-31 00:00 UTC), `lgbm-v3` (39 features: 3-hub 100m wind & solar NWP forecasts + 3h generation mix including interconnectors) scores `GATE_VALUE = 22.198 gCO2/kWh` against persistence (`53.741 gCO2/kWh`), seasonal-naive (`51.495 gCO2/kWh`), and NESO operator (`11.666 gCO2/kWh`), closing **74.97%** of the persistence-to-operator gap (`GATE VERDICT: PASS`, `22.198 <= 43.3379`) — a **43.3%** error reduction over `lgbm-v2` (`39.118 gCO2/kWh`, `34.75%` gap closed, archived in `frozen_split_v2.parquet`). Historical Phase P3 (ADR-020) closed with no gate verdict; the external gap-closure gate (ADR-021) is enforced automatically in CI (ADR-030).
+`gridcast` is a live forecasting service that predicts UK carbon intensity every 30 minutes for the next 48 hours and scores itself publicly against actual grid outcomes and Britain's national grid operator (NESO). Every model change is gated in CI on real forecast accuracy so a degraded model cannot be merged silently.
 
-## Live Scoreboard
+- **Live public scoreboard:** [dash3210.github.io/gridcast](https://dash3210.github.io/gridcast/) (updated nightly via GitHub Actions; Markdown log in [docs/scoreboard.md](docs/scoreboard.md))
+- **Proof the safety gate works:** [Failing-Gate PR #1](https://github.com/Dash3210/gridcast/pull/1) deliberately submits a weaker model — lint, typing, 337 unit tests, and Docker all pass, and CI fails specifically on the forecast accuracy gate.
+- **Model card & architecture log:** [MODEL_CARD.md](MODEL_CARD.md) · [docs/decisions.md](docs/decisions.md)
 
-See the full Markdown report in [docs/scoreboard.md](docs/scoreboard.md) and the **live static HTML/SVG scoreboard** at **[https://dash3210.github.io/gridcast/](https://dash3210.github.io/gridcast/)** (generated deterministically on `main` into [docs/index.html](docs/index.html) from `data/scoreboard/scores.csv`, `data/scoreboard/forecasts.parquet`, and `data/eval/frozen_split_v3.parquet`).
+## How It Works (The Short Story)
 
-- **Record span:** `48 days live` (`2026-11-02 to 2026-12-19`, scoreboard started `2026-11-02`; `30` consecutive days in the opening unbroken streak)
-- **Models on the scoreboard:** `lgbm-v3` (promoted `2026-12-06`, `671` settled points, `21.36` macro MAE overall; `21.84` vs `29.43` NESO `+25.78%` skill across `435` verified at-issue `/fw48h` snapshots), historical `lgbm-v2` (`1,920` settled points across `20` daily issues `2026-11-16` to `2026-12-08`, preserved intact), and the continuous `persistence-v0` baseline (`4,031` settled points; `38.11` macro MAE overall)
+1. **Pull official data every night:** Half-hourly carbon intensity and fuel mix from NESO, plus 100m wind-turbine-height wind and solar weather forecasts from Open-Meteo across 3 UK hubs (Scotland, North Sea, South England).
+2. **Lock inputs to UK midnight (zero leakage):** Every feature is restricted to information genuinely available at `00:00 Europe/London` with a 3-hour actuals lag. Mutation tests fail if any future row leaks in.
+3. **Forecast and score publicly:** A LightGBM tree model (`lgbm-v3`, 39 features) and a simple flat baseline (`persistence-v0`) both issue 96 half-hourly forecasts every night, then score themselves once actuals settle.
+4. **What worked vs. what still breaks:** Adding 3-hub 100m wind/solar weather and fresh 3-hour fuel mix cut error by **43.3%** over our earlier model (`39.12` -> `22.20` MAE on the frozen benchmark). Error is still highest during calm wind droughts (`<15%` wind share) and sudden cross-border cable ramps.
 
-| Live Plane / Source | Model | Date Range | Scored Points | Model MAE (Macro / Row) | Operator MAE | Notes |
+### How to Read the Numbers
+
+- **MAE (`gCO2/kWh`, ↓ lower is better):** Mean Absolute Error in grams of CO2 per kilowatt-hour. Against a typical `20–250+` gCO2/kWh daily swing, `~22` MAE is roughly 8–10% of the range.
+- **Macro MAE vs. Row MAE:** Macro MAE averages error equally across all 96 half-hour steps so near-term hours cannot hide long-horizon error.
+- **Why live NESO (`25.47`) differs from frozen NESO (`11.67`):** Live skill compares forecasts captured at the **exact same issue time** (`snapshot_at_issue`). The historical NESO archive used in the frozen benchmark (`11.67`) has unverified vintage and may contain later near-real-time revisions, so the two planes are never mixed ([ADR-022](docs/decisions.md)).
+
+## Live Scoreboard (as of 2026-12-27)
+
+- **Record span:** `49` scored issue days across `56` calendar days (`2026-11-02` to `2026-12-27`; opening unbroken streak: `30` days).
+- **Headline live result (`lgbm-v3`):** **`22.39` gCO2/kWh** macro MAE across `873` settled points vs. **`38.05`** for `persistence-v0` (**-41.2% lower error**). Against verified at-issue NESO `/fw48h` snapshots (`n = 600`), `lgbm-v3` scores **`23.31`** vs. **`25.47`** NESO (**`+8.49%` skill**; `+13.55%` at 24–36h and `+9.89%` at 36–48h).
+
+| Live Plane / Source | Model | Date Range | Scored Points | Model MAE (Macro / Row) ↓ | Operator MAE ↓ | Notes |
 |---|---|---|---|---|---|---|
-| All Settled Points | `lgbm-v3` | `2026-12-07` to `2026-12-19` | `671` | `21.36` / `21.41` | — | `0–12h`: `20.60` (`197`), `12–24h`: `18.04` (`168`), `24–36h`: `24.37` (`162`), `36–48h`: `23.10` (`144`) |
-| All Settled Points | `lgbm-v2` | `2026-11-16` to `2026-12-08` | `1,920` | `33.18` / `33.18` | — | `0–12h`: `28.31` (`480`), `12–24h`: `30.21` (`480`), `24–36h`: `41.70` (`480`), `36–48h`: `32.50` (`480`) |
-| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-12-19` | `4,031` | `38.11` / `38.01` | — | `0–12h`: `29.47` (`1,037`), `12–24h`: `36.18` (`1,008`), `24–36h`: `43.96` (`1,002`), `36–48h`: `42.84` (`984`) |
-| `snapshot_at_issue` (verified vintage) | `lgbm-v3` | `2026-12-07` to `2026-12-19` | `435` | `21.84` | `29.43` | **+25.78% skill vs NESO** (`target_time >= issued_at`, ADR-035) |
-| `snapshot_at_issue` (verified vintage) | `persistence-v0` | `2026-12-07` to `2026-12-19` | `487` | `53.74` | `29.44` | `-82.55%` skill vs NESO (`target_time >= issued_at`, ADR-035) |
-| `archive_at_scoring` (unverified vintage) | `persistence-v0` | `2026-11-02` to `2026-11-02` | `33` (`h=1..33`) | `24.67` | `9.15` | *Published NESO forecast for the same periods, vintage unverified; refusing to aggregate across sources (ADR-022)* |
+| All Settled Points | `lgbm-v3` | `2026-12-07` to `2026-12-27` | `873` | **22.39** / `22.12` | — | `0–12h`: `19.16` (`255`), `12–24h`: `21.14` (`227`), `24–36h`: `23.24` (`212`), `36–48h`: `26.23` (`179`) |
+| All Settled Points | `lgbm-v2` (retired) | `2026-11-16` to `2026-12-08` | `1,920` | `33.18` / `33.18` | — | Historical pre-NWP model preserved for auditability |
+| All Settled Points | `persistence-v0` | `2026-11-02` to `2026-12-27` | `4,441` | `38.05` / `37.88` | — | Simple flat baseline (`issue_time - 3h`) |
+| `snapshot_at_issue` (verified) | `lgbm-v3` | `2026-12-07` to `2026-12-27` | `600` | **23.31** | `25.47` | **+8.49% skill vs NESO** (`target_time >= issued_at`, [ADR-035](docs/decisions.md)) |
+| `snapshot_at_issue` (verified) | `persistence-v0` | `2026-12-07` to `2026-12-27` | `808` | `48.28` | `24.51` | `-97.00%` skill vs NESO ([ADR-035](docs/decisions.md)) |
+| `archive_at_scoring` (unverified) | `persistence-v0` | `2026-11-02` to `2026-11-02` | `33` (`h=1..33`) | `24.67` | `9.15` | *Vintage unverified; never pooled with live snapshots ([ADR-022](docs/decisions.md))* |
 
-![GridCast lgbm-v2 to lgbm-v3 accuracy breakthrough and live scoreboard](docs/assets/01_gridcast_v3_editorial.png)
+![GridCast lgbm-v3 live scoreboard and horizon performance](docs/assets/gridcast_v3_live_linkedin.png)
 
-### Frozen 15-Origin Benchmark
+### Frozen 15-Origin CI Benchmark
 
-Evaluated on `frozen fixture v3, sha256 d99c3c35f64032a8aba5c694d4d91d41eec8cee0f6038b41acb9a174a6517c0f, archive commit 3617143, window 2026-09-05 to 2026-11-01, 15 origins` (`1,440` identical-intersection periods, external gate threshold `43.3379 gCO2/kWh`):
+Evaluated on `data/eval/frozen_split_v3.parquet` (`sha256: d99c3c35f640...`, window `2026-09-05` to `2026-11-01`, 15 test days / `1,440` half-hourly periods, external CI gate threshold `<= 43.3379 gCO2/kWh`, [ADR-036](docs/decisions.md)):
 
-| Model / Baseline | GATE_VALUE (gCO2/kWh) | Notes |
+| Model / Baseline | Macro MAE (`GATE_VALUE`) ↓ | Notes |
 |---|---|---|
-| `lgbm-v3` (candidate) | **22.198** | Closes **74.97%** of persistence-to-operator gap (`GATE VERDICT: PASS`, `22.198 <= 43.3379`, `-43.3%` vs `lgbm-v2`) |
-| `lgbm-v2` (prior) | **39.118** | Prior 26-feature baseline (`frozen_split_v2.parquet`, **34.75%** gap closed) |
-| `persistence` | **53.741** | Issue-anchored persistence baseline (`issue_time - 3h`) |
-| `seasonal-naive` | **51.495** | 24h lagged actual baseline |
-| NESO operator | **11.666** | *Published NESO forecast for the same periods, vintage unverified (ADR-022)* |
+| `lgbm-v3` (production) | **22.198** | **PASS** (`22.198 <= 43.3379`) · closes **74.97%** of persistence-to-operator gap (`-43.3%` vs `lgbm-v2`) |
+| `lgbm-v2` (prior) | `39.118` | Prior 26-feature baseline (`frozen_split_v2.parquet`, `34.75%` gap closed) |
+| `persistence` | `53.741` | Naive floor: holds last known actual (`issue_time - 3h`) flat |
+| `seasonal-naive` | `51.495` | Repeats actual from 24h earlier |
+| NESO operator archive* | `11.666` | *Published NESO archive for the same periods, vintage unverified ([ADR-022](docs/decisions.md))* |
 
-### Phase P6 Failing-Gate Proof
+### Live Failing-Gate Proof ([PR #1](https://github.com/Dash3210/gridcast/pull/1))
 
-A deliberately degraded candidate pull request proves the CI accuracy gate rejects underperforming models while code quality, unit tests, and container checks remain green:
+To prove the CI accuracy gate actually blocks regressions instead of rubber-stamping code:
 
-- **Pull Request:** [PR #1 — `demo(p6): deliberately degraded model to prove CI accuracy gate fails`](https://github.com/Dash3210/gridcast/pull/1) (`demo/p6-failing-accuracy-gate`, `5e6bf56`)
-- **Red CI Runs:** [`actions/runs/43953778363`](https://github.com/Dash3210/gridcast/actions/runs/43953778363) (`pull_request`) and [`actions/runs/43934808856`](https://github.com/Dash3210/gridcast/actions/runs/43934808856) (`push` to `demo/p6-failing-accuracy-gate`)
-- **Observed Outcome:** `data/eval/candidate_split.parquet` (`calendar_plus_horizon`, 10 features dropping `actual_*` and `mix_*`, 7 truth/baseline columns byte-for-byte identical to the pinned fixture) passed `Run check suite (lint, typecheck, test, data-check)` (`lint`, `typecheck`, `337` tests, `data-check`) and `Docker Container Build & Smoke Verification`, and failed specifically on `Run evaluation gate and assert PASS with fixture SHA-256` (`make eval` exit `1`, `Candidate GATE_VALUE: 48.682 gCO2/kWh > 43.3379`, `GATE VERDICT: FAIL`).
+- **Pull Request:** [PR #1 — deliberately degraded model](https://github.com/Dash3210/gridcast/pull/1) (`demo/p6-failing-accuracy-gate`)
+- **Red CI Runs:** [`actions/runs/43953778363`](https://github.com/Dash3210/gridcast/actions/runs/43953778363) and [`actions/runs/43934808856`](https://github.com/Dash3210/gridcast/actions/runs/43934808856)
+- **Outcome:** A 10-feature degraded model passed lint, typing, all 337 unit tests, and Docker smoke checks, then failed specifically on `make eval` (`48.682 > 43.3379 gCO2/kWh`, `GATE VERDICT: FAIL`).
 
 ## Status
 
@@ -170,23 +185,25 @@ make features
 **In Python**:
 ```python
 from gridcast.features import (
-    FEATURE_COLUMNS,
+    V3_FEATURE_COLUMNS,
     build_example_frame,
     load_feature_sources,
     select_training_arrays,
 )
+from gridcast.nwp import load_nwp_store
 
-# 1. Load source datasets
+# 1. Load source datasets (curated intensity, weather, generation mix, and 3-hub 100m NWP)
 intensity_df, weather_df, mix_df = load_feature_sources()
+nwp_df = load_nwp_store()
 
 # 2. Build example frame keyed by (issue_time, horizon)
-df = build_example_frame(intensity_df, weather_df, mix_df, require_aux=True)
+df = build_example_frame(intensity_df, weather_df, mix_df, nwp_df=nwp_df, require_aux=True)
 
 # 3. Extract training feature matrix X and target y (safely dropping unsettled targets)
-X, y = select_training_arrays(df)
+X, y = select_training_arrays(df, feature_columns=V3_FEATURE_COLUMNS)
 
 print(f"Dataset: {len(df):,} examples across {df['issue_time'].nunique()} issue times.")
-print(f"Training arrays: {X.shape[0]:,} settled rows ({len(FEATURE_COLUMNS)} features)")
+print(f"Training arrays: {X.shape[0]:,} settled rows ({len(V3_FEATURE_COLUMNS)} features)")
 print(f"y shape: {y.shape} (strictly non-null training labels)")
 ```
 
@@ -229,14 +246,16 @@ Phase P3 builds the forecast model, three comparison baselines, and the evaluati
 `gridcast` ingests half-hourly GB grid carbon intensity data, generation fuel mix, and previous-runs weather forecasts from official public APIs:
 - **Carbon Intensity**: Official NESO Carbon Intensity API (`api.carbonintensity.org.uk/intensity`)
 - **Generation Mix**: Official NESO Generation Mix API (`api.carbonintensity.org.uk/generation`)
-- **Weather Forecasts**: Open-Meteo previous-runs API (`previous-runs-api.open-meteo.com/v1/forecast`), strictly previous-runs forecasts `temperature_2m_previous_day1` (day 1, issued 24h prior) and `temperature_2m_previous_day2` (day 2, issued 48h prior; reanalysis is rejected)
+- **Weather Forecasts (Legacy 2m temp, dropped per [ADR-018](docs/decisions.md))**: Open-Meteo previous-runs API (`temperature_2m_previous_day1` / `day2`).
+- **3-Hub 100m Wind & Solar NWP (`data/nwp/`, active in `lgbm-v3`, [ADR-036](docs/decisions.md))**: Open-Meteo previous-runs API (`wind_speed_100m` and `shortwave_radiation` at `previous_day1` for `h <= 48` and `previous_day2` for `h > 48`) across Scotland, North Sea/Humber, and South England.
 
 #### Data Layout
 
 ```
 data/
   curated/     # Committed daily carbon intensity partitions (half-hourly)
-  weather/     # Committed daily weather partitions (hourly previous-runs day 2)
+  nwp/         # Committed daily 3-hub 100m wind & solar NWP partitions (hourly previous-runs)
+  weather/     # Committed daily legacy 2m temperature partitions (hourly previous-runs)
   mix/         # Committed daily generation mix partitions (half-hourly fuel shares)
   cache/       # Ephemeral raw HTTP caches (http, weather, mix)
   audit/       # Gaps, source-gaps, and conflicts audit logs
@@ -342,7 +361,7 @@ The prediction service is served by FastAPI + uvicorn, exposing six contracts:
 - **`GET /health`**: Liveness probe. Returns HTTP 200 while the process is up and the model booster is loaded; exposes `status="healthy"`, `model_version`, `training_date`, `training_window`, `content_sha256`, `feature_count`, `interval_sha256`, `data_freshness_at`, `served_issue_time`, and `is_current_issue`.
 - **`GET /ready`**: Readiness probe (routing signal). Returns HTTP 200 while any buildable issue can be served; returns HTTP 503 Service Unavailable only when nothing is servable. Publish lateness is observability, not routing: exposes `publish_status` ("on_time" | "late"), `publish_deadline_utc` ("11:00 UTC", derived from a single constant), and `is_current_issue`, accompanied by `gridcast_publish_lateness_seconds` (negative before deadline) and `gridcast_served_issue_age_seconds` in `/metrics`.
 - **`GET /forecast?hours=48`**: Returns half-hourly forecast points in a response envelope with `issue_time`, `generated_at`, `is_current_issue`, `contains_future_points`, `retrospective_horizons`, `hours`, `model_version`, `content_sha256`, `interval_sha256`, `model_hash`, `interval_hash`, `generation`, `state_version`, and `points`. Anchors (`date` or `issue_time`) are strictly enforced at the boundary to 00:00 Europe/London across timezones and offsets; non-midnight anchors, naive timestamps, or invalid dates return HTTP 422 with structured errors without reflecting inputs or host paths. Any `issue_time` without an explicit UTC offset (including date-only) is rejected with HTTP 422, requiring an explicit offset and pointing to `date=YYYY-MM-DD` as the supported form for date-only queries. A literal `+` arrives as a space and is read as an offset sign; percent-encode it as `%2B`. When `is_current_issue` is false, includes `fallback_reason` naming the null feature and date. Parameter `hours` is anchor-relative, counted strictly from the anchor (never from now), and validated to 1..48 integer (invalid inputs return HTTP 422 with accepted range `[1, 48]`). For `hours` in 1..48, `len(points) == hours * 2` with timestamps increasing at exactly 30 minutes; each point includes `horizon`, `timestamp`, `target_time`, `value`, `lower`, and `upper` where `lower <= value <= upper` and `value >= 0`. Features are cached in a bounded cache keyed by `(issue_time, model_sha256, curated_freshness)`.
-- **`GET /metrics`**: Prometheus text exposition format containing request counts (`gridcast_requests_total`), latency histogram (`gridcast_request_duration_seconds`), served issue age (`gridcast_served_issue_age_seconds`), publish lateness (`gridcast_publish_lateness_seconds`), and last measured MAE macro mean (`gridcast_last_measured_mae` with `plane="live_scoreboard"` and `horizons` labels) computed as the unweighted mean of per-horizon MAEs matching project scalar evaluation, accompanied by companion sample size gauge (`gridcast_last_measured_mae_samples{series,plane}`). The operator series is labeled `status="partial"`, `horizons="1-33"` (n=33), never "settled". Unsettled series (candidate) are exposed as absent with label `status="absent"` and NaN value. Endpoint cardinality is `{"/forecast", "/health", "/metrics", "/model", "/ready", "/reload", "unmatched"}`, strictly bounded to the registered application routes plus `"unmatched"`.
+- **`GET /metrics`**: Prometheus text exposition format containing request counts (`gridcast_requests_total`), latency histogram (`gridcast_request_duration_seconds`), served issue age (`gridcast_served_issue_age_seconds`), publish lateness (`gridcast_publish_lateness_seconds`), and last measured MAE macro mean (`gridcast_last_measured_mae` with `plane="live_scoreboard"` and `horizons` labels) computed from live `data/scoreboard/scores.csv`, accompanied by companion sample size gauge (`gridcast_last_measured_mae_samples{series,plane}`). Endpoint cardinality is `{"/forecast", "/health", "/metrics", "/model", "/ready", "/reload", "unmatched"}`, strictly bounded to the registered application routes plus `"unmatched"`.
 - **`GET /model`**: Exposes JSON matching `MODEL_CARD.md`: `version` (`lgbm-v3`), content `sha256` (`3ae480fe...`), `training_window` (`2024-11-08 to 2026-11-30`), `feature_count` (39), `interval_sha256`, and monotonic `generation`.
 - **`POST /reload`**: Reloads model and interval artifacts under snapshot swap. Authenticated exclusively via `Authorization: Bearer <token>` header (or `X-Reload-Token`) using constant-time `secrets.compare_digest` (query parameters and JSON body tokens are strictly rejected). Returns HTTP 401 for a missing or wrong token when configured; HTTP 503 if unconfigured (endpoint closed); HTTP 200 on success; HTTP 422 if reloaded booster features do not match the canonical feature set or interval quantiles violate 96-horizon `q10 <= 0.0 <= q90` invariants; HTTP 500 on missing or unreadable artifact (returning generic error detail without host paths or filenames while keeping the active in-memory booster intact).
 

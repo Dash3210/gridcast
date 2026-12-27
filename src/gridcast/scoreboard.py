@@ -1252,8 +1252,8 @@ def generate_scoreboard_html(
                         y_h = ys[h - 1]
                         q_h = interval_q.get(str(h))
                         if y_h is not None and isinstance(q_h, dict):
-                            lows.append(float(y_h) + float(q_h["q10"]))
-                            highs.append(float(y_h) + float(q_h["q90"]))
+                            lows.append(max(0.0, float(y_h) + float(q_h["q10"])))
+                            highs.append(max(0.0, float(y_h) + float(q_h["q90"])))
                     if len(lows) == 96 and len(highs) == 96:
                         band_vals = (lows, highs)
 
@@ -1274,11 +1274,22 @@ def generate_scoreboard_html(
             )
             joined_rows = "\n".join(table_rows)
             latest_curve_table_html = (
-                "<table><thead><tr>"
+                '<div class="table-wrap"><table><thead><tr>'
                 '<th scope="col">Model</th><th scope="col">Horizons</th>'
                 '<th scope="col">Min</th><th scope="col">Mean</th><th scope="col">Max</th>'
-                f"</tr></thead><tbody>{joined_rows}</tbody></table>"
+                f"</tr></thead><tbody>{joined_rows}</tbody></table></div>"
             )
+            if LGBM_MODEL_VERSION not in models_present:
+                latest_curve_table_html = (
+                    '<div class="info-banner">'
+                    f"<strong>Why <code>{html.escape(LGBM_MODEL_VERSION)}</code> is absent on "
+                    f"{html.escape(latest_issue_str)}:</strong> "
+                    "A required 7-day historical lag fell on an upstream NESO data outage. "
+                    "Zero-leakage rules skip the ML forecast rather than backfilling "
+                    "missing inputs; the naive persistence floor still runs."
+                    "</div>\n"
+                    + latest_curve_table_html
+                )
 
     live_model_blocks: list[str] = []
     live_daily_svg = '<p class="muted">No settled daily trend yet.</p>'
@@ -1333,11 +1344,13 @@ def generate_scoreboard_html(
                 f"  <h3><code>{html.escape(mv)}</code> &mdash; {len(mv_df)} settled points</h3>\n"
                 f"  <p class=\"meta\">Macro MAE (h=1..96): <strong>{macro_str}</strong>"
                 f" &middot; Row MAE: <strong>{row_mae:.2f}</strong> gCO2/kWh</p>\n"
+                '  <div class="table-wrap">\n'
                 "  <table>\n"
                 '    <thead><tr><th scope="col">Horizon</th>'
                 '<th scope="col">Points</th><th scope="col">Model MAE</th></tr></thead>\n'
                 f"    <tbody>{tr_html}</tbody>\n"
                 "  </table>\n"
+                "  </div>\n"
                 "</div>"
             )
 
@@ -1431,6 +1444,7 @@ def generate_scoreboard_html(
             '  <div class="grid-asym">\n'
             '    <div class="card">\n'
             "      <h3>Gate scalars (unweighted mean MAE &darr;, h=1..96)</h3>\n"
+            '      <div class="table-wrap">\n'
             "      <table>\n"
             '        <thead><tr><th scope="col">Series</th>'
             '<th scope="col">MAE &darr;</th>'
@@ -1448,20 +1462,22 @@ def generate_scoreboard_html(
             "<td>Diurnal lag (&le; T &minus; 3h)</td></tr>\n"
             f"          <tr><td><code>NESO operator*</code></td>"
             f"<td>{frozen['neso_gate']:.3f}</td>"
-            "<td>*National grid operator ceiling, vintage unverified (ADR-022)</td></tr>\n"
+            '<td>*National grid operator archive, vintage unverified (<a href="https://github.com/Dash3210/gridcast/blob/main/docs/decisions.md">ADR-022</a>)</td></tr>\n'
             "        </tbody>\n"
             "      </table>\n"
+            "      </div>\n"
             f'      <p class="meta">Origin range: best <code>{min_o_date}</code> '
             f"({min_origin['model']:.2f}) &middot; worst <code>{max_o_date}</code> "
             f"({max_origin['model']:.2f}, persistence {max_origin['persistence']:.2f}).</p>\n"
             "    </div>\n"
             '    <div class="card">\n'
             "      <h3>Horizon-bucket MAE &darr; (frozen split)</h3>\n"
-            f"      {frozen_bucket_svg}\n"
+            f'      <div class="chart-wrap">{frozen_bucket_svg}</div>\n'
             "    </div>\n"
             "  </div>\n"
             '  <div class="card">\n'
             "    <h3>When this model is wrong (error decomposition, MAE &darr;)</h3>\n"
+            '    <div class="table-wrap">\n'
             "    <table>\n"
             '      <thead><tr><th scope="col">Regime / slice</th>'
             f'<th scope="col">Periods</th><th scope="col">{mv_esc} MAE &darr;</th>'
@@ -1469,6 +1485,7 @@ def generate_scoreboard_html(
             '<th scope="col">NESO MAE* &darr;</th></tr></thead>\n'
             f"      <tbody>{''.join(decomp_rows)}</tbody>\n"
             "    </table>\n"
+            "    </div>\n"
             "  </div>\n"
             "</section>"
         )
@@ -1559,6 +1576,7 @@ def generate_scoreboard_html(
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 1.1rem 1.25rem;
+      min-width: 0;
     }
     .kpi-lead {
       background: var(--accent-soft);
@@ -1581,19 +1599,37 @@ def generate_scoreboard_html(
     .kpi-sub, .meta, .muted { font-size: 0.86rem; color: var(--muted); margin: 0.2rem 0 0.6rem; }
     .grid-2 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
       gap: 1rem;
       margin-bottom: 1rem;
     }
     .grid-asym {
       display: grid;
-      grid-template-columns: minmax(320px, 1fr) minmax(380px, 1.35fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
       gap: 1rem;
       margin-bottom: 1rem;
     }
     @media (max-width: 860px) {
-      .grid-asym { grid-template-columns: 1fr; }
+      .grid-asym { grid-template-columns: minmax(0, 1fr); }
     }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .chart-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .story-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+      gap: 0.75rem 1.25rem;
+      margin-top: 0.5rem;
+    }
+    .story-item strong { color: var(--ink); display: block; margin-bottom: 0.15rem; }
+    .story-item p { margin: 0; font-size: 0.86rem; color: var(--ink-2); }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -1631,6 +1667,9 @@ def generate_scoreboard_html(
       border-radius: 4px;
     }
     .chart-svg { width: 100%; height: auto; display: block; margin-top: 0.4rem; }
+    @media (max-width: 640px) {
+      .chart-svg { min-width: 540px; }
+    }
     .callout {
       background: var(--warn-bg);
       border: 1px solid rgba(202, 138, 4, 0.25);
@@ -1672,12 +1711,16 @@ def generate_scoreboard_html(
         "<body>\n"
         "  <header>\n"
         '    <div class="wrap">\n'
-        '      <div class="eyebrow">Great Britain half-hourly carbon intensity (gCO2/kWh)</div>\n'
+        '      <div class="eyebrow">Great Britain electricity carbon intensity '
+        "&middot; Live 48-hour forecast</div>\n"
         "      <h1>gridcast &mdash; Public Forecast Scoreboard</h1>\n"
-        "      <p>48-hour forecasts anchored at 00:00 Europe/London using 3-hub 100m wind &amp; "
-        "solar NWP forecasts and 3-hour generation mix. Error is Mean Absolute Error (MAE, "
-        "<strong>lower is better &darr;</strong>). Generated deterministically by "
-        "<code>gridcast score</code>.</p>\n"
+        "      <p><strong>Why this exists:</strong> Great Britain's electricity grid swings "
+        "between "
+        "clean wind power (~20 gCO2/kWh) and fossil gas (~250+ gCO2/kWh) every day. Forecasting "
+        "that swing 48 hours ahead lets EV chargers, heat pumps, and compute workloads shift to "
+        "cleaner windows. Every night at UK midnight, <code>lgbm-v3</code> predicts the next 96 "
+        "half-hours using wind-turbine-height (100m) weather and recent fuel mix, then scores "
+        "itself publicly against actual grid outcomes and Britain's grid operator (NESO).</p>\n"
         "    </div>\n"
         "  </header>\n"
         '  <main class="wrap">\n'
@@ -1688,13 +1731,13 @@ def generate_scoreboard_html(
         f'        <div class="kpi-sub">{frozen_kpi_sub}</div>\n'
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live days recorded</div>\n'
+        '        <div class="kpi-label">Live days scored</div>\n'
         f'        <div class="kpi-value">{total_recorded_days} days</div>\n'
         f'        <div class="kpi-sub">Started {html.escape(first_date)} &middot; '
-        f"{consecutive_days}-day unbroken streak &middot; {total_scored} rows</div>\n"
+        f"opening {consecutive_days}-day streak &middot; {total_scored} settled points</div>\n"
         "      </div>\n"
         '      <div class="kpi">\n'
-        '        <div class="kpi-label">Live persistence MAE &darr;</div>\n'
+        '        <div class="kpi-label">Naive baseline MAE &darr;</div>\n'
         f'        <div class="kpi-value">{pers_kpi_str}</div>\n'
         f'        <div class="kpi-sub">{html.escape(pers_kpi_sub)}</div>\n'
         "      </div>\n"
@@ -1704,6 +1747,37 @@ def generate_scoreboard_html(
         f'        <div class="kpi-sub">Models: {html.escape(latest_models_str)}</div>\n'
         "      </div>\n"
         "    </div>\n\n"
+        '    <section id="how-to-read">\n'
+        '      <div class="card">\n'
+        "        <h3>How to read this scoreboard (plain English)</h3>\n"
+        '        <div class="story-grid">\n'
+        '          <div class="story-item">\n'
+        "            <strong>Error metric: MAE (&darr; lower is better)</strong>\n"
+        "            <p>Mean Absolute Error in gCO2/kWh. Typical GB electricity ranges from "
+        "20 (windy) to 250+ (calm/gas), so ~22 gCO2/kWh is roughly 8&ndash;10% of the "
+        "daily swing.</p>\n"
+        "          </div>\n"
+        '          <div class="story-item">\n'
+        "            <strong>Models compared</strong>\n"
+        "            <p><code>lgbm-v3</code> is a LightGBM tree model fed 100m wind/solar weather "
+        "and recent fuel mix. <code>persistence-v0</code> is a simple floor that guesses carbon "
+        "intensity will stay flat.</p>\n"
+        "          </div>\n"
+        '          <div class="story-item">\n'
+        "            <strong>Why live NESO (~25) differs from frozen NESO (11.7)</strong>\n"
+        "            <p>Live skill compares forecasts captured at the exact same issue time "
+        "(<code>snapshot_at_issue</code>). The frozen historical archive (<code>11.7</code>) "
+        "may contain later revisions by NESO, so we never mix the two.</p>\n"
+        "          </div>\n"
+        '          <div class="story-item">\n'
+        "            <strong>Zero-leakage rule</strong>\n"
+        "            <p>Inputs are locked to what was known at 00:00 London time with a 3-hour "
+        "actuals lag. If upstream grid data has an outage, the ML forecast skips cleanly instead "
+        "of backfilling.</p>\n"
+        "          </div>\n"
+        "        </div>\n"
+        "      </div>\n"
+        "    </section>\n\n"
         '    <section id="live-scoreboard">\n'
         "      <h2>Live Settled Scoreboard (<code>scores.csv</code>)</h2>\n"
         f"{v3_live_banner}"
@@ -1716,15 +1790,15 @@ def generate_scoreboard_html(
         '      <div class="grid-2">\n'
         '        <div class="card">\n'
         "          <h3>Daily Settled MAE Trend</h3>\n"
-        f"          {live_daily_svg}\n"
+        f'          <div class="chart-wrap">{live_daily_svg}</div>\n'
         "        </div>\n"
         '        <div class="card">\n'
         "          <h3>Live MAE by Horizon Bucket</h3>\n"
-        f"          {live_bucket_svg}\n"
+        f'          <div class="chart-wrap">{live_bucket_svg}</div>\n'
         "        </div>\n"
         "      </div>\n"
         '      <div class="callout">\n'
-        "        <strong>Operator Baseline Vintage Separation (ADR-022):</strong>\n"
+        '        <strong>Operator Baseline Vintage Separation (<a href="https://github.com/Dash3210/gridcast/blob/main/docs/decisions.md">ADR-022</a>):</strong>\n'
         "        <code>snapshot_at_issue</code> (verified issue-time vintage, eligible for skill): "
         f"{snap_summary_html}. &middot;\n"
         "        <code>archive_at_scoring</code> (<em>Published NESO forecast for the same "
@@ -1739,7 +1813,7 @@ def generate_scoreboard_html(
         f'        <p class="meta">Latest issue anchor: '
         f"<strong>{html.escape(latest_issue_str)}</strong> &middot; Models: "
         f"<code>{html.escape(latest_models_str)}</code></p>\n"
-        f"        {latest_curve_svg}\n"
+        f'        <div class="chart-wrap">{latest_curve_svg}</div>\n'
         f"        {latest_curve_table_html}\n"
         "      </div>\n"
         "    </section>\n"
