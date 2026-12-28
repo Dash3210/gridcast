@@ -194,14 +194,7 @@ def verify_curated_dataset_integrity(
     day = eval_window_start
     while day < eval_today:
         path = partition_path(day, base_dir=curated_dir)
-        assert path.exists(), f"Missing partition for in-window date {day}: {path}"
-
-        frame = pd.read_parquet(path)
-        _assert_schema(frame, day)
-
-        # Set-based completeness check
-        partition_starts = set(pd.to_datetime(frame["period_start_utc"], utc=True))
-        partition_hours = {p.floor("h") for p in partition_starts}
+        expected_grid = _expected_grid_for_day(day)
         day_gaps = gaps_df[gaps_df["local_date"].astype(str) == str(day)]
         if "reason" in day_gaps.columns:
             period_gaps = day_gaps[day_gaps["reason"] != "missing_actual"]
@@ -214,6 +207,22 @@ def verify_curated_dataset_integrity(
             else set()
         )
 
+        if path.exists():
+            frame = pd.read_parquet(path)
+            _assert_schema(frame, day)
+            partition_starts = set(pd.to_datetime(frame["period_start_utc"], utc=True))
+        else:
+            # Allow a full-day upstream outage ONLY if every expected period is audited in gaps.csv
+            assert gap_starts == expected_grid, (
+                f"Missing partition for in-window date {day}: {path}"
+            )
+            frame = pd.DataFrame(
+                {"period_start_utc": pd.Series(dtype="datetime64[ns, UTC]")}
+            )
+            partition_starts = set()
+
+        partition_hours = {p.floor("h") for p in partition_starts}
+
         # A gap timestamp must never coincide with a row present in the partition
         overlap = partition_starts.intersection(gap_starts)
         assert not overlap, (
@@ -221,7 +230,6 @@ def verify_curated_dataset_integrity(
         )
 
         # Union must match expected half-hourly grid exactly
-        expected_grid = _expected_grid_for_day(day)
         union_starts = partition_starts.union(gap_starts)
         assert union_starts == expected_grid, (
             f"Partition {day} timestamps + recorded gaps do not equal expected grid exactly. "

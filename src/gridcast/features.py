@@ -638,9 +638,11 @@ def build_example_frame(
 
     # 7. Rolling statistics of actual ending strictly at issue_time - actual_availability_lag
     t_end = issue_dt_index - actual_availability_lag
-    roll_3h = actual_series.rolling("3h", min_periods=1)
-    roll_24h = actual_series.rolling("24h", min_periods=1)
-    roll_168h = actual_series.rolling("168h", min_periods=1)
+    roll_index = actual_series.index.union(t_end).sort_values()
+    actual_for_roll = actual_series.reindex(roll_index)
+    roll_3h = actual_for_roll.rolling("3h", min_periods=1)
+    roll_24h = actual_for_roll.rolling("24h", min_periods=1)
+    roll_168h = actual_for_roll.rolling("168h", min_periods=1)
 
     result["actual_rolling_3h_mean"] = np.repeat(
         t_end.map(roll_3h.mean()).to_numpy(dtype=float), n_horizons

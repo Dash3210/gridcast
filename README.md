@@ -41,7 +41,7 @@
 
 ### Frozen 15-Origin CI Benchmark
 
-Evaluated on `data/eval/frozen_split_v3.parquet` (`sha256: d99c3c35f640...`, window `2026-09-05` to `2026-11-01`, 15 test days / `1,440` half-hourly periods, external CI gate threshold `<= 43.3379 gCO2/kWh`, [ADR-036](docs/decisions.md)):
+Evaluated on `data/eval/frozen_split_v3.parquet` (`sha256: d99c3c35f640...`, window `2026-09-05` to `2026-11-01`, 15 test days / `1,440` half-hourly periods, external CI gate threshold `<= 43.3379 gCO2/kWh`, [ADR-036](docs/decisions.md)): `lgbm-v3` scores `GATE_VALUE = 22.198 gCO2/kWh` vs persistence (`53.741 gCO2/kWh`), seasonal-naive (`51.495 gCO2/kWh`), and NESO operator (`11.666 gCO2/kWh`).
 
 | Model / Baseline | Macro MAE (`GATE_VALUE`) ↓ | Notes |
 |---|---|---|

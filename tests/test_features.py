@@ -1477,7 +1477,17 @@ class TestDenseValueGridOracle:
         """
         intensity_df, weather_df, mix_df = curated_sample_data
         tail_dates = derive_tail_issue_dates(_CANONICAL_FRAME, 7)
+        # Pick the earliest tail date whose horizon-1 target is settled (not an upstream outage day)
         leak_date_str = tail_dates[0]
+        for candidate_date in tail_dates:
+            cand_cutoff = issue_time_for_date(candidate_date)
+            h1_rows = dense_grid_frame[
+                (dense_grid_frame["issue_time"] == cand_cutoff)
+                & (dense_grid_frame["horizon"] == 1)
+            ]
+            if not h1_rows.empty and pd.notna(h1_rows["y"].iloc[0]):
+                leak_date_str = candidate_date
+                break
         grid_dates = {
             ts.tz_convert(LONDON_TZ).date().isoformat()
             for ts in dense_grid_frame["issue_time"]

@@ -1328,17 +1328,39 @@ def ingest_day(
         raise ValueError(f"Payload for {d} missing required 'data' key")
 
     if not payload["data"]:
+        gaps_recorded_empty = 0
+        missing_periods_empty = 0
+        if d < eval_today:
+            if audit_dir is not None:
+                gaps_path_empty = audit_dir / "gaps.csv"
+            elif curated_dir is not None and (curated_dir / "gaps.csv").exists():
+                gaps_path_empty = curated_dir / "gaps.csv"
+            elif curated_dir is not None and curated_dir != CURATED_DIR_DEFAULT:
+                gaps_path_empty = curated_dir.parent / "audit" / "gaps.csv"
+            else:
+                gaps_path_empty = AUDIT_DIR_DEFAULT / "gaps.csv"
+            empty_frame = payload_to_frame({"data": []}, d, ingested_at=now_ingested)
+            gaps_empty = record_gaps(
+                empty_frame,
+                today=now_ingested,
+                gaps_path=gaps_path_empty,
+                local_date=d,
+                eval_today=eval_today,
+                audit_dir=audit_dir,
+            )
+            gaps_recorded_empty = len(gaps_empty)
+            missing_periods_empty = dst_row_count(d)
         return DayIngestResult(
             local_date=d,
             status="no_data",
             rows_written=0,
             duplicates_dropped=0,
-            gaps_recorded=0,
+            gaps_recorded=gaps_recorded_empty,
             rows_refreshed=0,
             nulls_remaining=0,
             used_fallback=used_fallback,
             nulls_forecast=0,
-            missing_periods=0,
+            missing_periods=missing_periods_empty,
         )
 
     df = payload_to_frame(payload, d, ingested_at=now_ingested)
