@@ -53,7 +53,7 @@ Evaluated on `data/eval/frozen_split_v3.parquet` (`sha256: d99c3c35f640...`, win
 
 ### Live Failing-Gate Proof ([PR #1](https://github.com/Dash3210/gridcast/pull/1))
 
-To prove the CI accuracy gate actually blocks regressions instead of rubber-stamping code:
+Verification that the CI accuracy gate rejects degraded models:
 
 - **Pull Request:** [PR #1 — deliberately degraded model](https://github.com/Dash3210/gridcast/pull/1) (`demo/p6-failing-accuracy-gate`)
 - **Red CI Runs:** [`actions/runs/43953778363`](https://github.com/Dash3210/gridcast/actions/runs/43953778363) and [`actions/runs/43934808856`](https://github.com/Dash3210/gridcast/actions/runs/43934808856)

@@ -1749,7 +1749,7 @@ def generate_scoreboard_html(
         "    </div>\n\n"
         '    <section id="how-to-read">\n'
         '      <div class="card">\n'
-        "        <h3>How to read this scoreboard (plain English)</h3>\n"
+        "        <h3>Scale, models, and verification protocol</h3>\n"
         '        <div class="story-grid">\n'
         '          <div class="story-item">\n'
         "            <strong>Error metric: MAE (&darr; lower is better)</strong>\n"
